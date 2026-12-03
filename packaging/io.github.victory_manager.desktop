@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=VIctory Manager
+Comment=Launch and manage VIctory xmem
+Exec=victory-manager
+Icon=io.github.victory_manager
+Terminal=false
+Categories=Game;Utility;
+StartupNotify=true
