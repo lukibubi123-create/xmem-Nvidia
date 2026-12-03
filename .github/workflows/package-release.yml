@@ -1,0 +1,51 @@
+name: Debian package
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: write
+
+jobs:
+  package:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v5
+      - name: Install packaging tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y dpkg-dev gettext python3-gi gir1.2-gtk-4.0
+      - name: Check Python syntax
+        run: python3 -m py_compile gui/victory-manager.py
+      - name: Build Debian package
+        run: |
+          version="${GITHUB_REF_NAME#v}"
+          if [[ "$GITHUB_REF_TYPE" != "tag" ]]; then version="0.1.0~${GITHUB_SHA::7}"; fi
+          chmod +x packaging/build-deb.sh
+          packaging/build-deb.sh "$version" all
+      - name: Inspect package
+        run: |
+          dpkg-deb --info victory-manager_*.deb
+          dpkg-deb --contents victory-manager_*.deb
+          sha256sum victory-manager_*.deb > SHA256SUMS
+      - name: Upload package artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: victory-manager-deb
+          path: |
+            victory-manager_*.deb
+            SHA256SUMS
+          if-no-files-found: error
+      - name: Publish GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          generate_release_notes: true
+          files: |
+            victory-manager_*.deb
+            SHA256SUMS
