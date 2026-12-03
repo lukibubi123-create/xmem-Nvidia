@@ -1,7 +1,7 @@
 #!/bin/bash
 set -euo pipefail
 root=$(cd "$(dirname "$(readlink -f "$0")")/.." && pwd)
-version=$(head -n 1 "$root/debian/changelog" | cut -d'(' -f2 | cut -d')' -f1 | cut -d'-' -f1)
+version=${DEB_VERSION_OVERRIDE:-$(head -n 1 "$root/debian/changelog" | cut -d"(" -f2 | cut -d")" -f1 | cut -d"-" -f1)}
 out_dir="$root/dist"
 if [ "$#" -gt 0 ]; then out_dir="$1"; fi
 stage=$(mktemp -d)
