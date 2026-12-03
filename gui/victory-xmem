@@ -1,0 +1,455 @@
+#!/usr/bin/python3
+"""VIctory xmem desktop front-end. The project scripts remain the source of truth."""
+from __future__ import annotations
+
+import gettext
+import locale
+import os
+from pathlib import Path
+import shlex
+import subprocess
+import threading
+import configparser
+
+import gi
+gi.require_version("Gtk", "4.0")
+gi.require_version("Adw", "1")
+from gi.repository import Adw, Gio, GLib, Gtk
+
+APP_ID = "io.github.lukibubi123-create.xmem-nvidia"
+APP_NAME = "VIctory xmem"
+DATA_DIR = Path("/usr/share/victory-xmem")
+LOCALE_DIR = DATA_DIR / "locale"
+USER_DIR = Path(os.environ.get("XDG_CONFIG_HOME", Path.home() / ".config")) / "victory-xmem"
+PREFS_FILE = USER_DIR / "preferences.ini"
+
+
+def desktop_language() -> str:
+    try:
+        lang = locale.getlocale()[0] or os.environ.get("LANG", "en")
+    except (ValueError, TypeError):
+        lang = "en"
+    return "de" if lang.lower().startswith("de") else "en"
+
+
+def load_preferences() -> configparser.ConfigParser:
+    prefs = configparser.ConfigParser()
+    if PREFS_FILE.exists():
+        prefs.read(PREFS_FILE)
+    if not prefs.has_section("ui"):
+        prefs.add_section("ui")
+    if not prefs.has_section("project"):
+        prefs.add_section("project")
+    if not prefs.has_option("ui", "language"):
+        prefs.set("ui", "language", desktop_language())
+    return prefs
+
+
+PREFS = load_preferences()
+LANG = PREFS.get("ui", "language", fallback=desktop_language())
+_TRANSLATION = gettext.translation("victory-xmem", localedir=LOCALE_DIR,
+                                    languages=[LANG], fallback=True)
+_ = _TRANSLATION.gettext
+
+
+def save_preferences() -> None:
+    USER_DIR.mkdir(parents=True, exist_ok=True)
+    with PREFS_FILE.open("w", encoding="utf-8") as stream:
+        PREFS.write(stream)
+
+
+def quote(value: str) -> str:
+    return shlex.quote(value.strip())
+
+
+def update_run_conf(path: Path, values: dict[str, str]) -> None:
+    """Update only selected assignments and preserve all other run.conf lines."""
+    lines = path.read_text(encoding="utf-8").splitlines() if path.exists() else [
+        "# Local settings managed by VIctory xmem."
+    ]
+    pending = dict(values)
+    result: list[str] = []
+    for line in lines:
+        stripped = line.strip()
+        key = stripped.split("=", 1)[0].strip() if "=" in stripped and not stripped.startswith("#") else ""
+        if key in pending:
+            result.append(f"{key}={quote(pending.pop(key))}")
+        else:
+            result.append(line)
+    for key, value in pending.items():
+        result.append(f"{key}={quote(value)}")
+    temporary = path.with_suffix(".conf.tmp")
+    temporary.write_text("\n".join(result).rstrip() + "\n", encoding="utf-8")
+    temporary.replace(path)
+
+
+def read_run_conf(path: Path) -> dict[str, str]:
+    result: dict[str, str] = {}
+    if not path.exists():
+        return result
+    for line in path.read_text(encoding="utf-8").splitlines():
+        stripped = line.strip()
+        if not stripped or stripped.startswith("#") or "=" not in stripped:
+            continue
+        key, value = stripped.split("=", 1)
+        if key in {"GAME", "PROTON", "VICTORY_UM_LOG", "VICTORY_UM_SUBMIT_LOG"}:
+            try:
+                parsed = shlex.split(value, comments=True)
+                result[key] = parsed[0] if parsed else ""
+            except ValueError:
+                continue
+    return result
+
+
+class MainWindow(Adw.ApplicationWindow):
+    def __init__(self, app: Adw.Application):
+        super().__init__(application=app, title=APP_NAME, default_width=900, default_height=680)
+        self.project = Path(PREFS.get("project", "path", fallback="")).expanduser()
+        self.process: subprocess.Popen[str] | None = None
+        self.worker: threading.Thread | None = None
+        self.busy = False
+
+        outer = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0)
+        self.set_content(outer)
+
+        header = Adw.HeaderBar()
+        header.set_title_widget(Gtk.Label(label=APP_NAME))
+        outer.append(header)
+
+        self.stack = Gtk.Stack(transition_type=Gtk.StackTransitionType.CROSSFADE)
+        self.stack.set_vexpand(True)
+        switcher = Gtk.StackSwitcher(stack=self.stack)
+        header.pack_start(switcher)
+        outer.append(self.stack)
+
+        self.build_home()
+        self.build_settings()
+        self.build_logs()
+        self.load_project_fields()
+        self.refresh_project_label()
+
+    def add_page(self, name: str, title: str, child: Gtk.Widget) -> None:
+        self.stack.add_titled(child, name, title)
+
+    def page_box(self, margin: int = 24) -> Gtk.Box:
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=14)
+        box.set_margin_top(margin)
+        box.set_margin_bottom(margin)
+        box.set_margin_start(margin)
+        box.set_margin_end(margin)
+        return box
+
+    def section_title(self, text: str) -> Gtk.Label:
+        label = Gtk.Label(label=text, xalign=0)
+        label.add_css_class("title-2")
+        return label
+
+    def build_home(self) -> None:
+        page = self.page_box()
+        self.project_label = Gtk.Label(xalign=0, wrap=True)
+        self.project_label.add_css_class("dim-label")
+        page.append(self.project_label)
+        choose = Gtk.Button(label=_("Choose project folder…"))
+        choose.set_halign(Gtk.Align.START)
+        choose.connect("clicked", self.choose_project)
+        page.append(choose)
+
+        page.append(self.section_title(_("Run")))
+        grid = Gtk.Grid(column_spacing=12, row_spacing=12)
+        page.append(grid)
+        self.play_button = self.action_button(_("Start game"), "media-playback-start-symbolic",
+                                              lambda: self.run_script("play"))
+        self.shaders_button = self.action_button(_("Prepare shaders"), "applications-graphics-symbolic",
+                                                 lambda: self.run_script("shaders"))
+        self.warm_button = self.action_button(_("Warm pipelines"), "weather-clear-symbolic",
+                                              lambda: self.run_script("warm"))
+        self.doctor_button = self.action_button(_("System diagnostics"), "utilities-system-monitor-symbolic",
+                                                lambda: self.run_script("doctor"))
+        grid.attach(self.play_button, 0, 0, 1, 1)
+        grid.attach(self.shaders_button, 1, 0, 1, 1)
+        grid.attach(self.warm_button, 0, 1, 1, 1)
+        grid.attach(self.doctor_button, 1, 1, 1, 1)
+        self.debug_button = self.action_button(_("Debug run"), "utilities-terminal-symbolic",
+                                               lambda: self.run_script("debug-play"))
+        grid.attach(self.debug_button, 0, 2, 2, 1)
+
+        page.append(self.section_title(_("Maintenance")))
+        row = Gtk.Box(spacing=12)
+        self.setup_button = Gtk.Button(label=_("Install / repair project"))
+        self.setup_button.connect("clicked", self.confirm_setup)
+        row.append(self.setup_button)
+        self.diag_build_button = Gtk.Button(label=_("Build diagnostics version"))
+        self.diag_build_button.connect("clicked", lambda *_: self.run_script("diag-build"))
+        row.append(self.diag_build_button)
+        page.append(row)
+
+        self.status = Gtk.Label(label=_("Ready"), xalign=0)
+        self.status.add_css_class("dim-label")
+        page.append(self.status)
+        self.add_page("home", _("Overview"), page)
+
+    def action_button(self, label: str, icon: str, callback) -> Gtk.Button:
+        button = Gtk.Button()
+        button.set_hexpand(True)
+        button.set_size_request(250, 76)
+        content = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=12)
+        content.set_halign(Gtk.Align.CENTER)
+        content.append(Gtk.Image.new_from_icon_name(icon))
+        text = Gtk.Label(label=label)
+        text.add_css_class("heading")
+        content.append(text)
+        button.set_child(content)
+        button.connect("clicked", callback)
+        return button
+
+    def build_settings(self) -> None:
+        page = self.page_box()
+        page.append(self.section_title(_("Project settings")))
+        self.game_entry = Gtk.Entry()
+        self.game_entry.set_placeholder_text(_("/path/to/game dump"))
+        page.append(self.field(_("Game dump folder (GAME)"), self.game_entry, self.browse_game))
+        self.proton_entry = Gtk.Entry()
+        self.proton_entry.set_placeholder_text(_("/path/to/Proton"))
+        page.append(self.field(_("Proton folder (optional)"), self.proton_entry, self.browse_proton))
+
+        page.append(self.section_title(_("Diagnostics")))
+        self.log_level = Gtk.DropDown.new_from_strings([
+            _("Quiet (0)"), _("Normal (1)"), _("Verbose (2)")
+        ])
+        page.append(self.field(_("NVIDIA layer log level"), self.log_level))
+        telemetry_row = Gtk.Box(spacing=12)
+        telemetry_row.append(Gtk.Label(label=_("Queue telemetry"), xalign=0))
+        telemetry_row.append(Gtk.Label(label=_("Adds timing and counter overhead"), xalign=0))
+        telemetry_row.set_hexpand(True)
+        self.telemetry_switch = Gtk.Switch()
+        self.telemetry_switch.set_valign(Gtk.Align.CENTER)
+        telemetry_row.append(self.telemetry_switch)
+        page.append(telemetry_row)
+
+        page.append(self.section_title(_("Language")))
+        self.language_dropdown = Gtk.DropDown.new_from_strings(["English", "Deutsch"])
+        self.language_dropdown.set_selected(1 if LANG == "de" else 0)
+        page.append(self.field(_("Application language (restart required)"), self.language_dropdown))
+
+        save = Gtk.Button(label=_("Save settings to run.conf"))
+        save.add_css_class("suggested-action")
+        save.set_halign(Gtk.Align.START)
+        save.connect("clicked", self.save_settings)
+        page.append(save)
+        self.settings_status = Gtk.Label(xalign=0)
+        self.settings_status.add_css_class("dim-label")
+        page.append(self.settings_status)
+        self.add_page("settings", _("Settings"), page)
+
+    def field(self, label: str, widget: Gtk.Widget, browse=None) -> Gtk.Widget:
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+        box.append(Gtk.Label(label=label, xalign=0))
+        row = Gtk.Box(spacing=8)
+        row.append(widget)
+        if isinstance(widget, Gtk.Entry):
+            widget.set_hexpand(True)
+        if browse:
+            button = Gtk.Button(label=_("Browse…"))
+            button.connect("clicked", browse)
+            row.append(button)
+        box.append(row)
+        return box
+
+    def build_logs(self) -> None:
+        page = self.page_box(16)
+        toolbar = Gtk.Box(spacing=8)
+        toolbar.append(self.section_title(_("Task output")))
+        toolbar.set_halign(Gtk.Align.FILL)
+        self.cancel_button = Gtk.Button(label=_("Cancel task"))
+        self.cancel_button.set_sensitive(False)
+        self.cancel_button.connect("clicked", self.cancel_task)
+        toolbar.append(self.cancel_button)
+        clear = Gtk.Button(label=_("Clear"))
+        clear.connect("clicked", lambda *_: self.log_buffer.set_text(""))
+        toolbar.append(clear)
+        page.append(toolbar)
+
+        scroll = Gtk.ScrolledWindow()
+        scroll.set_vexpand(True)
+        self.log_view = Gtk.TextView(editable=False, cursor_visible=False, monospace=True, wrap_mode=Gtk.WrapMode.WORD_CHAR)
+        self.log_buffer = self.log_view.get_buffer()
+        scroll.set_child(self.log_view)
+        page.append(scroll)
+        self.add_page("logs", _("Logs"), page)
+
+    def load_project_fields(self) -> None:
+        if self.project.is_dir():
+            settings = read_run_conf(self.project / "run.conf")
+            self.game_entry.set_text(settings.get("GAME", ""))
+            self.proton_entry.set_text(settings.get("PROTON", ""))
+            self.log_level.set_selected(int(settings.get("VICTORY_UM_LOG", "1")) if settings.get("VICTORY_UM_LOG", "1") in {"0", "1", "2"} else 1)
+            self.telemetry_switch.set_active(settings.get("VICTORY_UM_SUBMIT_LOG", "0") == "1")
+
+    def refresh_project_label(self) -> None:
+        self.project_label.set_text(str(self.project) if self.project.is_dir() else _("No project selected"))
+
+    def choose_folder(self, title: str, callback) -> None:
+        dialog = Gtk.FileChooserNative.new(title, self, Gtk.FileChooserAction.SELECT_FOLDER,
+                                           _("Select"), _("Cancel"))
+        dialog.connect("response", lambda dlg, response: self._folder_response(dlg, response, callback))
+        dialog.show()
+
+    def _folder_response(self, dialog, response, callback) -> None:
+        if response == Gtk.ResponseType.ACCEPT:
+            file = dialog.get_file()
+            if file and file.get_path():
+                callback(Path(file.get_path()))
+        dialog.destroy()
+
+    def choose_project(self, *_):
+        self.choose_folder(_("Choose project folder"), self.set_project)
+
+    def set_project(self, path: Path) -> None:
+        if not (path / "run.sh").is_file() or not (path / "setup.sh").is_file():
+            self.status.set_text(_("That folder does not contain run.sh and setup.sh."))
+            return
+        self.project = path
+        PREFS.set("project", "path", str(path))
+        save_preferences()
+        self.load_project_fields()
+        self.refresh_project_label()
+        self.status.set_text(_("Project selected"))
+
+    def browse_game(self, *_):
+        self.choose_folder(_("Choose game dump folder"), lambda path: self.game_entry.set_text(str(path)))
+
+    def browse_proton(self, *_):
+        self.choose_folder(_("Choose Proton folder"), lambda path: self.proton_entry.set_text(str(path)))
+
+    def save_settings(self, *_):
+        if not self.project.is_dir():
+            self.settings_status.set_text(_("Choose a project folder first."))
+            return
+        values = {
+            "GAME": self.game_entry.get_text(),
+            "PROTON": self.proton_entry.get_text(),
+            "VICTORY_UM_LOG": str(self.log_level.get_selected()),
+            "VICTORY_UM_SUBMIT_LOG": "1" if self.telemetry_switch.get_active() else "0",
+        }
+        PREFS.set("ui", "language", "de" if self.language_dropdown.get_selected() == 1 else "en")
+        save_preferences()
+        try:
+            update_run_conf(self.project / "run.conf", values)
+            self.settings_status.set_text(_("Saved to run.conf"))
+        except OSError as error:
+            self.settings_status.set_text(_("Could not save settings: ") + str(error))
+
+    def append_log(self, text: str) -> None:
+        end = self.log_buffer.get_end_iter()
+        self.log_buffer.insert(end, text)
+        mark = self.log_buffer.create_mark(None, self.log_buffer.get_end_iter(), False)
+        self.log_view.scroll_mark_onscreen(mark)
+
+    def confirm_setup(self, *_):
+        dialog = Adw.MessageDialog.new(
+            self,
+            _("Setup may download Microsoft's Windows SDK and MSVC."),
+            _("If those components are missing, setup requires accepting Microsoft's license. Read the terms at https://go.microsoft.com/fwlink/?LinkId=2086102. Only continue if you agree.")
+        )
+        dialog.add_response("cancel", _("Cancel"))
+        dialog.add_response("accept", _("I accept the Microsoft license"))
+        dialog.set_default_response("cancel")
+        dialog.set_close_response("cancel")
+        dialog.set_response_appearance("accept", Adw.ResponseAppearance.SUGGESTED)
+        dialog.connect("response", lambda _dialog, response: self.run_script("setup", accept_license=True) if response == "accept" else None)
+        dialog.present()
+
+    def run_script(self, action: str, accept_license: bool = False) -> None:
+        if self.busy:
+            return
+        if not self.project.is_dir():
+            self.status.set_text(_("Choose the project folder first."))
+            return
+        if action == "setup":
+            command = ["/usr/bin/env", "ACCEPT_MS_LICENSE=1", "./setup.sh"] if accept_license else ["./setup.sh"]
+            title = _("Setting up project")
+        elif action == "diag-build":
+            command = ["/usr/bin/env", "PROFILE=diag", "./build.sh"]
+            title = _("Building diagnostics version")
+        elif action == "doctor":
+            command = ["./run.sh", "doctor"]
+            title = _("Running system diagnostics")
+        elif action == "debug-play":
+            command = ["./run.sh", "play", "VICTORY_UM_LOG=2"]
+            title = _("Starting game with verbose logs")
+        else:
+            command = ["./run.sh", action]
+            title = {
+                "play": _("Starting game"),
+                "shaders": _("Preparing shaders"),
+                "warm": _("Warming pipelines"),
+            }.get(action, action)
+
+        self.busy = True
+        self.set_actions_sensitive(False)
+        self.cancel_button.set_sensitive(True)
+        self.status.set_text(title + "…")
+        self.stack.set_visible_child_name("logs")
+        self.append_log(f"\n$ {' '.join(shlex.quote(part) for part in command)}\n")
+        self.worker = threading.Thread(target=self._run_worker, args=(command, action), daemon=True)
+        self.worker.start()
+
+    def _run_worker(self, command: list[str], action: str) -> None:
+        try:
+            self.process = subprocess.Popen(command, cwd=self.project, stdout=subprocess.PIPE,
+                                            stderr=subprocess.STDOUT, text=True, bufsize=1,
+                                            stdin=subprocess.DEVNULL, start_new_session=True, encoding="utf-8", errors="replace")
+            assert self.process.stdout is not None
+            for line in self.process.stdout:
+                GLib.idle_add(self.append_log, line)
+            code = self.process.wait()
+            GLib.idle_add(self.finish_task, code, None)
+        except Exception as error:
+            GLib.idle_add(self.finish_task, 127, str(error))
+
+    def finish_task(self, code: int, error: str | None) -> bool:
+        self.process = None
+        self.busy = False
+        self.set_actions_sensitive(True)
+        self.cancel_button.set_sensitive(False)
+        if error:
+            self.append_log(f"\n{error}\n")
+        message = _("Finished successfully") if code == 0 else _("Task failed (exit code %(code)s)") % {"code": code}
+        self.status.set_text(message)
+        self.append_log(f"\n{message}\n")
+        return GLib.SOURCE_REMOVE
+
+    def cancel_task(self, *_):
+        if self.process and self.process.poll() is None:
+            try:
+                os.killpg(self.process.pid, 15)
+            except OSError:
+                pass
+            self.append_log("\n" + _("Cancellation requested") + "\n")
+
+    def set_actions_sensitive(self, enabled: bool) -> None:
+        for button in (self.play_button, self.shaders_button, self.warm_button,
+                       self.doctor_button, self.debug_button, self.setup_button, self.diag_build_button):
+            button.set_sensitive(enabled)
+
+
+class Application(Adw.Application):
+    def __init__(self):
+        super().__init__(application_id=APP_ID, flags=Gio.ApplicationFlags.DEFAULT_FLAGS)
+        self.connect("activate", self.on_activate)
+
+    def on_activate(self, app):
+        window = app.props.active_window
+        if not window:
+            window = MainWindow(app)
+        window.present()
+
+
+def main() -> int:
+    Adw.init()
+    app = Application()
+    return app.run(None)
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

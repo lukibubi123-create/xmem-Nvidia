@@ -1,0 +1,52 @@
+name: Desktop GUI package
+
+on:
+  push:
+    branches: [main, feature/gtk-desktop-app]
+    paths:
+      - "gui/**"
+      - "debian/**"
+      - ".github/workflows/gui-package.yml"
+  pull_request:
+    paths:
+      - "gui/**"
+      - "debian/**"
+      - ".github/workflows/gui-package.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  package:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install packaging, GTK and smoke-test dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y gettext dpkg-dev python3-gi gir1.2-gtk-4.0 gir1.2-adw-1 xvfb dbus-x11
+      - name: Build Debian package
+        run: bash debian/build-deb.sh
+      - name: Inspect package
+        run: |
+          dpkg-deb --info dist/victory-xmem-gui_0.1.0_all.deb
+          dpkg-deb --contents dist/victory-xmem-gui_0.1.0_all.deb
+      - name: Install package and smoke-test GTK startup
+        run: |
+          sudo apt-get install -y ./dist/victory-xmem-gui_0.1.0_all.deb
+          config=$(mktemp -d)
+          set +e
+          timeout 8s xvfb-run -a dbus-run-session -- env XDG_CONFIG_HOME="$config" /usr/bin/victory-xmem
+          status=$?
+          set -e
+          rm -rf "$config"
+          if [ "$status" -ne 124 ]; then
+            echo "GUI did not remain open for the smoke-test window (exit $status)"
+            exit 1
+          fi
+      - uses: actions/upload-artifact@v4
+        with:
+          name: victory-xmem-gui-deb
+          path: dist/victory-xmem-gui_0.1.0_all.deb
+          if-no-files-found: error

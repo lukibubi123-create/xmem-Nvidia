@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=VIctory xmem
+GenericName=Game compatibility layer manager
+Comment=Launch and diagnose the VIctory xmem project
+Exec=victory-xmem
+Icon=io.github.lukibubi123-create.xmem-nvidia
+Terminal=false
+Categories=Game;Utility;
+StartupNotify=true

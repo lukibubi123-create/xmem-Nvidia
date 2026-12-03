@@ -130,6 +130,18 @@ Settings go after the mode, or in `run.conf`:
 
 The NVIDIA settings are in [nvidia/README.md](nvidia/README.md#settings).
 
+## Desktop GUI (experimental)
+
+A small GTK4/libadwaita desktop front-end is under development. It launches the
+existing `run.sh`, `setup.sh`, and `build.sh` scripts rather than duplicating
+their runtime logic. It provides game start, shader preparation, pipeline warm,
+system diagnostics, project settings and live task output. English is the
+default UI language; German includes the deliberately playful label
+“Pipelines verlegen”.
+
+See [gui/README.md](gui/README.md) for the current package build instructions.
+The GUI is experimental and has not yet been runtime-tested on PikaOS.
+
 ## Patches
 
 `patches/` holds what changes in vkd3d-proton and Wine (and Mesa, for the AMD

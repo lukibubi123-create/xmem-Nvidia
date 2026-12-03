@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>io.github.lukibubi123-create.xmem-nvidia</id>
+  <name>VIctory xmem</name>
+  <summary>Desktop front-end for the VIctory xmem project</summary>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>GPL-3.0-only</project_license>
+  <description><p>Launch project modes, prepare shaders, warm pipelines, run diagnostics, edit settings and inspect live task output.</p></description>
+  <launchable type="desktop-id">io.github.lukibubi123-create.xmem-nvidia.desktop</launchable>
+  <url type="repository">https://github.com/lukibubi123-create/xmem-Nvidia</url>
+  <content_rating type="oars-1.1"/>
+</component>

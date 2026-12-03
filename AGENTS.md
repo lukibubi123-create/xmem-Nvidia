@@ -142,3 +142,18 @@ Prefer periodic aggregate reporting over per-submit logging. Make logging config
 - This is compile/link validation only. The runner does not have the NVIDIA GPU/620 driver needed to execute the layer test.
 - First workflow run has not yet been observed; the commit-scoped Actions lookup returned no runs at the time of this note. Do not mark Group 1.1 build-verified until a successful Actions run is confirmed.
 - Next: confirm the workflow is recognized and runs; fix any CI/build failures, then use the user's PikaOS + driver 620 environment for runtime validation when available.
+
+
+### 2026-12-03 — experimental GTK desktop front-end started
+
+- User approved implementation of a small Debian-packaged GUI with English as the default and German localization. The German label for “Warm pipelines” is intentionally “Pipelines verlegen”.
+- Created feature branch `feature/gtk-desktop-app`; do not merge to `main` without review and a successful package build.
+- Added a Python GTK4/libadwaita front-end in `gui/victory-xmem`. It calls the existing `run.sh` modes (`play`, `shaders`, `warm`, `doctor`), `setup.sh`, and `PROFILE=diag ./build.sh`; it does not reimplement runtime behavior.
+- UI includes project/game/Proton folder selection, settings for `GAME`, `PROTON`, `VICTORY_UM_LOG`, and `VICTORY_UM_SUBMIT_LOG`, live task output, and process-group cancellation.
+- Project path and UI language are stored under `~/.config/victory-xmem/preferences.ini`; project runtime options remain in `run.conf`.
+- Setup displays an explicit Microsoft SDK/MSVC license confirmation before setting `ACCEPT_MS_LICENSE=1`; no automatic license acceptance.
+- Added German and English gettext catalogs, desktop entry/icon/AppStream metadata, Debian package staging script, package README, and a GitHub Actions package workflow.
+- Package license follows the repository's GPL-3.0-only license.
+- CI validation: GitHub Actions run 47136091962 successfully built the `.deb`, inspected it, installed it on Ubuntu 24.04, and kept the GTK app open in an Xvfb/D-Bus smoke test for the expected timeout. The final package includes the one-click verbose debug-play action. Artifact `victory-xmem-gui-deb` (artifact ID 15740131776) was uploaded. This verifies package creation and basic GUI startup on Ubuntu 24.04, not the game scripts or PikaOS runtime.
+- Package CI is green on commit `58373b342536d9f56247b75b59ab0b90b205127c`; the later handoff-only update does not alter application/package files.
+- Next: verify the latest CI run, open a draft PR, then test launch, language selection, config preservation, script execution and cancellation on PikaOS. The CI package build does not verify game/runtime behavior.

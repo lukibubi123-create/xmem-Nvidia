@@ -1,0 +1,14 @@
+Source: victory-xmem-gui
+Section: games
+Priority: optional
+Maintainer: VIctory xmem project
+Build-Depends: gettext, dpkg-dev
+Standards-Version: 4.7.0
+Rules-Requires-Root: no
+
+Package: victory-xmem-gui
+Architecture: all
+Depends: python3, python3-gi, gir1.2-gtk-4.0, gir1.2-adw-1
+Description: GTK desktop front-end for VIctory xmem
+ A small GTK4/libadwaita desktop application to launch the existing
+ VIctory xmem scripts, configure run.conf, inspect logs and run diagnostics.
