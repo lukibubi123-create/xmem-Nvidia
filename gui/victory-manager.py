@@ -30,7 +30,7 @@ class Manager(Gtk.Application):
         try:
             for line in (self.project/"run.conf").read_text().splitlines():
                 if "=" in line and not line.lstrip().startswith("#"):
-                    k,v=line.split("=",1); out[k.strip()]=v.strip().strip("'\\"")
+                    k,v=line.split("=",1); out[k.strip()]=v.strip().strip(chr(34) + chr(39))
         except OSError: pass
         return out
     def save_config(self,*_):
