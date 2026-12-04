@@ -40,15 +40,19 @@ Feature IDs describe only project operations the launcher can invoke.
 The current launcher implements all six operations above. The XMem project
 currently declares:
 
-- **Required:** `game_launch`, `shader_processing`, `pipeline_warmup`.
-- **Recommended:** `system_diagnostics`, `project_setup`,
-  `diagnostics_build`.
+- **Required:** `game_launch`, `shader_processing`, `pipeline_warmup`,
+  `project_setup`.
+- **Recommended:** `system_diagnostics`, `diagnostics_build`.
 
-The required set is the minimum launcher functionality needed to use the
-project's main runtime workflow. The recommended set represents useful
-maintenance and diagnostic operations; lacking one should warn, not block a
-project update. Change these classifications deliberately when a project
-release genuinely changes what it needs from the launcher.
+Setup is required because a user must be able to install or repair the
+project's dependencies and build prerequisites before the game can be
+launched successfully. A launcher that cannot invoke `./setup.sh` cannot
+complete a fresh project setup, so a project release must not be offered as
+compatible with it. The other three required operations cover the normal
+runtime workflow. Diagnostics and the diagnostics-profile build remain
+recommended; lacking them should warn, not block a project update. Change
+these classifications deliberately when a project release genuinely changes
+what it needs from the launcher.
 
 ## Release metadata
 
