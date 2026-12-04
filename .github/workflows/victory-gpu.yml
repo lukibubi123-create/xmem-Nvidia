@@ -35,7 +35,9 @@ jobs:
             "descriptor::host::tests::a_structured_view_made_raw_passes_the_host_check",
             "descriptor::host::tests::raw_twins_show_the_views_bytes",
             "descriptor::host::tests::slots_held_for_lack_of_room_come_back_when_there_is_room",
-            "descriptor::host::tests::views_off_their_elements_are_told"
+            "descriptor::host::tests::views_off_their_elements_are_told",
+            "descriptor::tests::views_at_new_addresses_add_no_entries",
+            "descriptor::tests::views_die_with_their_resource"
           )
           foreach ($test in $tests) {
             Write-Host "===== Isolated test: $test ====="
