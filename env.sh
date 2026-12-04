@@ -62,9 +62,15 @@ if [ "${USE_SYSTEM_WINE:-0}" != 1 ]; then
   else
     for cand in \
       /usr/share/steam/compatibilitytools.d/proton-cachyos-slr \
-      "$HOME/.local/share/Steam/compatibilitytools.d"/GE-Proton* \
-      "$HOME/.local/share/Steam/steamapps/common/Proton - Experimental" \
-      "$HOME/.local/share/Steam/steamapps/common"/Proton*; do
+      "$HOME/.local/share/Steam/compatibilitytools.d"/* \
+      "$HOME/.steam/steam/compatibilitytools.d"/* \
+      "$HOME/.steam/root/compatibilitytools.d"/* \
+      "$HOME/.var/app/com.valvesoftware.Steam/data/Steam/compatibilitytools.d"/* \
+      "$HOME/.local/share/Steam/steamapps/common"/Proton* \
+      "$HOME/.steam/steam/steamapps/common"/Proton* \
+      "$HOME/.steam/root/steamapps/common"/Proton* \
+      "$HOME/.var/app/com.valvesoftware.Steam/data/Steam/steamapps/common"/Proton*; do
+      case "${cand,,}" in *backup*) continue ;; esac
       if [ -x "$cand/files/bin/wine" ]; then
         PROTON_DIR="$cand"
         break
