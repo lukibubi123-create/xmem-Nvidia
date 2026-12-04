@@ -148,3 +148,16 @@ This is the durable handoff for future agent sessions. Read it before investigat
   `beeed513cba8f7fff29ec186111da3150f8d4310`: NVIDIA Vulkan layer build,
   Desktop GUI package, and Rust tests. Current main has no open PRs.
 - No target-machine PikaOS/NVIDIA 620 runtime validation is claimed.
+
+
+## Cross-repository launcher manager architecture
+
+- The agreed product direction and requirements are documented in the launcher repository at docs/manager-architecture.md. Read it before planning changes that affect the launcher/project boundary.
+- The launcher and XMem project remain independently versioned and independently updated. The launcher owns the GUI, release/update client, installer/updater, and compatibility checker; this repository owns runtime code, shaders, pipelines, project configuration, scripts, and the documented project-side interface.
+- The project is to be installed/updated from official GitHub Release Debian packages, not built from source on the user's machine as part of the normal manager flow.
+- Compatibility uses an interface version plus discrete feature capabilities. The project release author classifies capabilities as required (missing support blocks the project update) or recommended (missing support warns but allows the update). The launcher must check release metadata before package download/install where possible.
+- Project and launcher updates are separate. Do not replace/restart the launcher while project tasks are active. Never run the GTK GUI as root; privileged package installation requires explicit authorization.
+- Project package updates must preserve run.conf, user settings, shader/pipeline caches, Proton/Steam, game files/dumps, and other user runtime data. Migration, rollback, integrity verification, package selection, and dependency handling must be designed before implementation.
+- The launcher may invoke only an explicitly documented project interface. Exact actions, arguments, progress/status protocol, exit/cancellation semantics, metadata schema, feature IDs, and version policy are still open design items.
+- Do not modify doctor.sh, run.sh, setup/build scripts, or other established runtime scripts merely to accommodate the launcher. Prefer a separately designed additive entry point if required. No runtime/interface implementation is authorized by the architecture document alone.
+- Keep both repositories' AGENTS.md files synchronized when cross-repository decisions or implementation status change. The architecture document is the detailed requirements source; this file is the concise project-side handoff.
