@@ -243,6 +243,9 @@ struct Pool<B> {
     /// No new block is asked for before this time after one was refused
     /// ([`Pool::grow`]).
     retry_growth_at: u64,
+    /// Pieces are cut from the fullest block with room first, not the first
+    /// one by index ([`fullest_first`]).
+    fullest: bool,
 }
 
 impl<B: Clone> Pool<B> {
@@ -254,6 +257,7 @@ impl<B: Clone> Pool<B> {
             spare: 0,
             most,
             retry_growth_at: 0,
+            fullest: false,
         }
     }
 
@@ -307,8 +311,21 @@ impl<B: Clone> Pool<B> {
                 && (grow || block.made <= ripe.finished)
                 && (block.small == small || block.free.whole(BLOCK))
         };
-        let mut found = self.blocks.iter_mut().enumerate().find_map(|(i, block)| {
-            let block = block.as_mut().filter(|b| !b.draining && ready(b))?;
+        // The first block with room by index, or with [`Pool::fullest`] the
+        // one that keeps the most (ties by index; an empty block comes last,
+        // a block being emptied after every other).
+        let mut order: Vec<usize> = (0..self.blocks.len()).collect();
+        if self.fullest {
+            order.sort_by_key(|&i| {
+                std::cmp::Reverse(
+                    self.blocks[i]
+                        .as_ref()
+                        .map_or(0, |b| b.out.saturating_sub(b.leaving)),
+                )
+            });
+        }
+        let mut found = order.into_iter().find_map(|i| {
+            let block = self.blocks[i].as_mut().filter(|b| !b.draining && ready(b))?;
             Some((i, block.free.take(len, align)?))
         });
         if found.is_none() {
@@ -663,6 +680,9 @@ struct Reclaim {
     leaving: AtomicBool,
     /// Placed at a multiple of less than 64 KiB ([`SMALL`]).
     small: bool,
+    /// A small texture at a 64 KiB multiple for want of a block of its kind:
+    /// its bytes at a 4 KiB multiple ([`WIDE_FOR_WANT`]), else 0.
+    small_bytes: u64,
 }
 
 struct Methods([*const (); 3]);
@@ -718,6 +738,9 @@ unsafe extern "system" fn release(this: *mut c_void) -> u32 {
             HELD.fetch_sub(gone.piece.len, Ordering::Relaxed);
             if gone.small {
                 counted_small(gone.piece.len, false);
+            }
+            if gone.small_bytes != 0 {
+                counted_wide_for_want(gone.piece.len, gone.small_bytes, false);
             }
             let now = now();
             let mut pool = lock(&TEXTURES);
@@ -921,13 +944,14 @@ pub(crate) fn leaving(texture: &ID3D12Resource) {
 }
 
 /// Makes `texture` give `piece` back when the last reference to it goes.
-fn give_back_with(texture: &ID3D12Resource, piece: Piece, small: bool) {
+fn give_back_with(texture: &ID3D12Resource, piece: Piece, small: bool, small_bytes: u64) {
     let made = Box::into_raw(Box::new(Reclaim {
         methods: &RECLAIM.0,
         references: AtomicU32::new(1),
         piece,
         leaving: AtomicBool::new(false),
         small,
+        small_bytes,
     }));
     // SAFETY: a COM object of ours with one reference, which this takes and
     // drops at the end; the texture takes its own.
@@ -1085,6 +1109,66 @@ pub(crate) fn small() -> [u64; 6] {
     [n, at4k >> 20, at64k >> 20, no_saving, refused, no_block]
 }
 
+/// Small textures at a 64 KiB multiple now for want of a block of their
+/// kind with room: how many, their bytes, and their bytes at 4 KiB multiples.
+static WIDE_FOR_WANT: [AtomicU64; 3] = [const { AtomicU64::new(0) }; 3];
+
+fn counted_wide_for_want(len: u64, small_bytes: u64, made: bool) {
+    for (n, by) in WIDE_FOR_WANT.iter().zip([1, len, small_bytes]) {
+        if made {
+            n.fetch_add(by, Ordering::Relaxed);
+        } else {
+            n.fetch_sub(by, Ordering::Relaxed);
+        }
+    }
+}
+
+/// [`WIDE_FOR_WANT`] for the texture-blocks line: how many, and the MiB they
+/// take more than at 4 KiB multiples.
+pub(crate) fn wide_for_want() -> [u64; 2] {
+    let [n, wide, small] = WIDE_FOR_WANT.each_ref().map(|n| n.load(Ordering::Relaxed));
+    [n, wide.saturating_sub(small) >> 20]
+}
+
+/// The texture blocks now, of small pieces and of wide ones: how many hold
+/// something, the MiB their textures hold, and the MiB free in them (pieces
+/// resting counted free); and how many blocks are empty.
+pub(crate) fn census() -> ([[u64; 3]; 2], u64) {
+    let pool = lock(&TEXTURES);
+    let mut kinds = [[0u64; 3]; 2];
+    let mut empty = 0;
+    for b in pool.blocks.iter().flatten() {
+        if b.out == 0 {
+            empty += 1;
+            continue;
+        }
+        let kind = &mut kinds[usize::from(!b.small)];
+        kind[0] += 1;
+        kind[1] += b.out;
+        kind[2] += BLOCK.saturating_sub(b.out);
+    }
+    for kind in &mut kinds {
+        kind[1] >>= 20;
+        kind[2] >>= 20;
+    }
+    (kinds, empty)
+}
+
+/// Whether a texture is cut from the fullest block with room
+/// (`VICTORY_POOL_FULLEST=1`), not from the first one by index (from
+/// TrustNo1/Darner, where it is on: cut from the first one, new textures fill
+/// the holes old ones left in every block, so a block is seldom empty and
+/// given back; cut from the fullest, the sparse ones empty as their textures
+/// go). Off by default for now.
+fn fullest_first() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = std::env::var_os("VICTORY_POOL_FULLEST").is_some_and(|v| v == "1");
+        tracing::info!(on, "texture blocks: the fullest with room first (VICTORY_POOL_FULLEST)");
+        on
+    })
+}
+
 /// Whether a texture the host places at 4 KiB multiples (`small` bytes) takes
 /// less there than at 64 KiB multiples (`wide` bytes): not when the host pads
 /// it to its 64 KiB size, nor when it fills its 64 KiB anyway. Equal sizes are
@@ -1178,7 +1262,11 @@ pub(crate) unsafe fn texture_with_growth(
     // the pool's blocks come back only when every piece has gone, and that
     // one comes back when it goes.
     let grow = grow && (lock(&TEXTURES).blocks() as u64) < texture_blocks_most();
-    let mut taken = lock(&TEXTURES).take_piece(
+    let fullest = fullest_first();
+    let mut taken = {
+        let mut pool = lock(&TEXTURES);
+        pool.fullest = fullest;
+        pool.take_piece(
         info.SizeInBytes,
         info.Alignment.max(1),
         small && small_apart(),
@@ -1187,12 +1275,15 @@ pub(crate) unsafe fn texture_with_growth(
         grow,
         &mut dropped,
         || texture_block(device),
-    );
+        )
+    };
+    let mut small_bytes = 0;
     if taken.is_none() && small && small_apart() {
         // No block of small pieces with room, and none to make or empty: at a
         // multiple of 64 KiB in the others, as with the switch off (it is
         // turned on while every block is taken, say).
         SMALL_KEPT_WIDE[2].fetch_add(1, Ordering::Relaxed);
+        small_bytes = info.SizeInBytes.next_multiple_of(4 << 10);
         d.Alignment = 0;
         info = allocation_info(device, d);
         if info.SizeInBytes == u64::MAX {
@@ -1229,7 +1320,10 @@ pub(crate) unsafe fn texture_with_growth(
             if small {
                 counted_small(piece.len, true);
             }
-            give_back_with(&made, piece, small);
+            if small_bytes != 0 {
+                counted_wide_for_want(piece.len, small_bytes, true);
+            }
+            give_back_with(&made, piece, small, small_bytes);
             made_now(&made);
             #[cfg(feature = "diagnostics")]
             {
@@ -1332,6 +1426,59 @@ mod tests {
             f.block() != a.block() && f.block() != b.block(),
             "and is wide now"
         );
+    }
+
+    /// With [`Pool::fullest`] a piece goes to the block of its kind that keeps
+    /// the most, not the first with room: neither to a sparse block nor to an
+    /// empty one before it, nor to a fuller block of the other kind; a block
+    /// being emptied only when no other has room.
+    #[test]
+    fn the_fullest_block_of_its_kind_with_room_first() {
+        const MB: u64 = 1 << 20;
+        /// A block holding `held` bytes, of small pieces or wide ones.
+        fn block(pool: &mut Pool<u32>, held: u64, small: bool) -> usize {
+            let i = pool.add(0, 0, small);
+            let b = pool.blocks[i].as_mut().unwrap();
+            if held > 0 {
+                b.free.take(held, 64 << 10).unwrap();
+            }
+            b.out = held;
+            i
+        }
+        let take = |pool: &mut Pool<u32>, small: bool| {
+            let (len, align) = if small { (8 << 10, 4096) } else { (64 << 10, 64 << 10) };
+            let mut dropped = Vec::new();
+            pool.take_piece(len, align, small, 0, Ripe::ALL, false, &mut dropped, || None)
+                .map(|(piece, _, _)| piece.block())
+        };
+        for fullest in [false, true] {
+            let mut pool: Pool<u32> = Pool::new(8);
+            pool.fullest = fullest;
+            let empty = block(&mut pool, 0, false);
+            block(&mut pool, MB, false);
+            let full = block(&mut pool, 40 * MB, false);
+            let sparse_small = block(&mut pool, MB, true);
+            let small = block(&mut pool, 60 * MB, true);
+            // By index the empty block first; the fullest of the kind else.
+            assert_eq!(take(&mut pool, false), Some(if fullest { full } else { empty }));
+            // The empty block holds a wide piece now (by index).
+            let want = if fullest { small } else { sparse_small };
+            assert_eq!(take(&mut pool, true), Some(want));
+        }
+        // A block being emptied takes nothing while the others have room.
+        let mut pool: Pool<u32> = Pool::new(8);
+        pool.fullest = true;
+        let draining = block(&mut pool, 50 * MB, false);
+        pool.blocks[draining].as_mut().unwrap().draining = true;
+        let other = block(&mut pool, MB, false);
+        assert_eq!(take(&mut pool, false), Some(other));
+        // Pieces whose textures are leaving count as gone.
+        let mut pool: Pool<u32> = Pool::new(8);
+        pool.fullest = true;
+        let going = block(&mut pool, 50 * MB, false);
+        pool.blocks[going].as_mut().unwrap().leaving = 48 * MB;
+        let keeping = block(&mut pool, 10 * MB, false);
+        assert_eq!(take(&mut pool, false), Some(keeping));
     }
 
     #[test]

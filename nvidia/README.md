@@ -311,6 +311,24 @@ faces, signs and road markings. Black road reflectors and drain covers show
 with the switch off too. On by default on NVIDIA since 2026-12-04;
 `VICTORY_POOL_SMALL=0` puts every texture at 64 KiB multiples again.
 
+### The fullest block first (`VICTORY_POOL_FULLEST=1`, off)
+
+A texture is cut from the first block with room, by index. With
+`VICTORY_POOL_FULLEST=1` it is cut from the block of its kind that keeps the
+most (from TrustNo1/Darner, where it is on), so that sparse blocks empty and
+go back. The texture-blocks line counts, as they are now, the small textures
+at 64 KiB for want of a block of their kind and the free space in blocks that
+hold something.
+
+Measured on the same tapes (2026-12-04): with the switch off, few small
+textures at 64 KiB for want of a block (at most 40 MB more than at 4 KiB in
+the open world, 125 MB in the prison) and free space in blocks that hold
+something (medians 110 and 350 MB, at most 450 MB); the pool stays at its 24
+blocks (1,536 MB) and gives no block back. With it on the free space was a little lower in two runs and
+higher in a third, no block came back in any, and more slots stayed neutral
+at the end (open world 47,000 against 85,000, prison 74,000 against
+85,000-89,000). Off by default.
+
 ### Tiny copies instead of grey (`VICTORY_NO_NEUTRAL=1`, opt-in)
 
 The neutral texture is grey 0x80, which lit surfaces turn white: grey faces,
@@ -462,6 +480,7 @@ They go after the mode (`./run.sh play VICTORY_UM_LOG=2`) or in `run.conf`:
 | `VICTORY_NV_GOLDEN=1` | Put `local/nvidia-shaders-golden` back over NVIDIA's play cache before each release play run (off by default) |
 | `VICTORY_POOL_SMALL=0` | Every texture at a multiple of 64 KiB in the pool. Default on NVIDIA (`=1` elsewhere): textures whose top level is 64 KiB at most lie at multiples of 4 KiB, where that takes less (about 1 GB less in the replays; see "Small textures at 4 KiB") |
 | `VICTORY_POOL_SMALL_APART=0` | With small textures at 4 KiB: small textures share blocks with the others (default: blocks of their own) |
+| `VICTORY_POOL_FULLEST=1` | A texture is cut from the fullest block of its kind with room, not the first one (off: measured no gain; see "The fullest block first") |
 | `VICTORY_HELD_NEUTRAL=0` | A texture slot held back for want of room on the card shows what it showed (default: the neutral texture, so decals are not drawn black meanwhile) |
 | `VICTORY_NO_NEUTRAL=1` | A slot that shows the neutral texture shows a tiny copy of its own texture instead (its level of at most 16 texels a side, detiled on the CPU, copied to the card), from a frame later until the texture itself is shown (off by default; after Darner's `noneutral.rs`; see "Tiny copies instead of grey") |
 | `VICTORY_NN_TRACE=<n>` | With `VICTORY_NO_NEUTRAL=1`: the log tells every change of what up to `n` slots show (neutral, tiny copy, the texture itself) |

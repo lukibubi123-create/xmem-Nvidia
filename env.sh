@@ -9,14 +9,16 @@ export WINEFSYNC=${WINEFSYNC:-1}
 export GLIBC_TUNABLES=${GLIBC_TUNABLES:-glibc.pthread.rseq=0}
 # The card: AMD runs the RADV setup.sh builds; NVIDIA runs its own driver with
 # nvidia/um-layer giving the same unified memory. VICTORY_GPU=amd|nvidia picks.
+# An NVIDIA card wins over AMD graphics: a Ryzen's integrated Radeon sits next
+# to the NVIDIA card on many machines and is not what the game runs on.
 if [ -z "${VICTORY_GPU:-}" ]; then
   VICTORY_GPU=amd
   for dev in /sys/bus/pci/devices/*; do
     [[ $(cat "$dev/class" 2>/dev/null) = 0x03* ]] || continue
-    case "$(cat "$dev/vendor" 2>/dev/null)" in
-      0x1002) VICTORY_GPU=amd; break;;
-      0x10de) VICTORY_GPU=nvidia;;
-    esac
+    if [ "$(cat "$dev/vendor" 2>/dev/null)" = 0x10de ]; then
+      VICTORY_GPU=nvidia
+      break
+    fi
   done
 fi
 export VICTORY_GPU

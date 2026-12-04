@@ -7363,6 +7363,9 @@ impl Meter {
                     [0, 1, 2, 3, 4].map(|i| crate::resource::LET_GO_FOR[i].load(Ordering::Relaxed));
                 let [in_holes, no_hole] = crate::pool::in_holes();
                 let [small_n, small_4k, small_64k, same, refused, no_block] = crate::pool::small();
+                let [wide_n, wide_lost] = crate::pool::wide_for_want();
+                let ([[s_blocks, s_held, s_free], [w_blocks, w_held, w_free]], empty) =
+                    crate::pool::census();
                 tracing::info!(
                     "texture blocks: {blocks} alive, {draining} being emptied ({leaving} of them with nothing left but what \
                          the card still runs), {gone} given back to the card since the start, {refilled} taken into use again for \
@@ -7372,7 +7375,10 @@ impl Meter {
                          found none; room line {}% of the budget, {}% with texture blocks' free space taken off; \
                          small textures at 4 KiB multiples (VICTORY_POOL_SMALL): {small_n}, {small_4k} MB, {small_64k} MB \
                          at 64 KiB multiples; kept at 64 KiB since the start: {same} for no saving, {refused} \
-                         refused 4 KiB, {no_block} without a block of their kind",
+                         refused 4 KiB, {no_block} without a block of their kind; now {wide_n} at 64 KiB for want of \
+                         a block of their kind ({wide_lost} MB more than at 4 KiB); blocks holding something now: \
+                         {s_blocks} of small textures ({s_held} MB held, {s_free} MB free), {w_blocks} of others \
+                         ({w_held} MB held, {w_free} MB free), {empty} empty",
                     emptied_bytes >> 20,
                     aged_bytes >> 20,
                     idle_bytes >> 20,
