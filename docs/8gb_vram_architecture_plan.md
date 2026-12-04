@@ -66,10 +66,11 @@ The precise accounting formula must be derived from the existing Vulkan allocato
 - Avoid querying a different Vulkan device or a standalone diagnostic process.
 
 ### Step D — renderer resource accounting
-- Inventory host allocations, including texture pool blocks, committed fallback resources, render targets, depth/UAV images, twins and relevant buffers.
-- Add reservations and releases at lifetime boundaries, prioritizing essential renderer resources.
-- Ensure all error paths and destruction paths balance the accounting.
-- Do not gate allocations solely at `room()`; the policy must cover every competing allocation path in scope.
+- Use the adapter's process-wide local-memory `CurrentUsage` as the shared accounting source for D3D12 host allocations (committed fallback resources, render targets, depth/UAV images, twins and buffers) and the Vulkan title pools on the same adapter.
+- Do not add a second per-resource byte ledger for allocations already represented by `CurrentUsage`; that would double-count them.
+- Derive the remaining renderer reserve from its configured total reserve minus the renderer's estimated current share (`CurrentUsage - LIVE_VRAM`).
+- Keep class-specific counters for diagnostics and cache eviction, not as a second global allocation total.
+- Keep title-pool admission behind the shared governor; the separate texture-copy admission/eviction policy remains a targeted cache policy and is reviewed in Step F.
 
 ### Step E — title pool policy
 - Allow combined/write-combined title pools to use only the remaining local budget after renderer reserve and current allocations.
@@ -111,7 +112,7 @@ The precise accounting formula must be derived from the existing Vulkan allocato
 - [x] Step A: source audit on the implementation branch.
 - [x] Step B: atomic reservation primitive (implemented; tests added, execution pending).
 - [x] Step C: live budget inputs (NVIDIA title-pool admission now uses the in-process DXGI budget/usage; tests added, execution pending).
-- [ ] Step D: renderer resource accounting.
+- [x] Step D: renderer resource accounting (shared process-wide adapter usage; no duplicate per-resource ledger).
 - [ ] Step E: title pool policy.
 - [ ] Step F: opportunistic resource pressure.
 - [ ] Step G: validation and tuning.
@@ -120,12 +121,20 @@ The precise accounting formula must be derived from the existing Vulkan allocato
 
 The first runtime change uses a compare-exchange reservation on `LIVE_VRAM` before calling Vulkan. Failed Vulkan allocations roll the reservation back; pool destruction and deferred destruction release it through the same checked helper. The existing per-vendor capacity policy is unchanged. Unit tests cover boundaries, release/rollback arithmetic and concurrent callers. Test execution is pending.
 
-### Implementation note — live budget input
+### Implementation note — live budget input and renderer accounting
 
-For NVIDIA, combined title-pool admission now samples the host adapter's DXGI local-memory budget and process usage. The effective total title-pool ceiling is bounded by the existing static policy and by:
+For NVIDIA, combined title-pool admission samples the host adapter's DXGI local-memory budget and process usage. DXVK exposes the Vulkan heap budget/usage through this DXGI query. The process usage already includes the allocations made by the host D3D12 renderer and the title pools on the same adapter.
 
-`live title bytes + max(0, budget - process usage - remaining renderer-target reserve)`.
+The effective total title-pool ceiling is:
 
-This form deliberately avoids counting `LIVE_VRAM` twice: existing title-pool bytes are already part of process usage, and are added back only to express the remaining headroom as a total pool ceiling. If the DXGI query is unavailable or reports no budget, the existing conservative ceiling remains the fallback. Other vendors retain their previous policy.
+`min(existing title-pool ceiling, budget - max(renderer current use, configured total renderer reserve))`
 
-The calculation is covered by unit tests for full budget, exhausted budget, budget shrink and underflow-safe clamping. Test execution is pending.
+where renderer current use is estimated as `process usage - LIVE_VRAM`. This avoids counting title pools twice and preserves a total reserve for all renderer resource classes, not only render targets. If the DXGI query is unavailable or reports no budget, the existing conservative ceiling remains the fallback. Other vendors retain their previous policy.
+
+No duplicate per-resource global byte ledger is added: the process-wide driver accounting already covers committed host resources, targets, depth/UAV images, twins and buffers on the adapter. Existing class-specific counters remain useful for diagnostics and targeted eviction.
+
+The calculation is covered by unit tests for available headroom, renderer usage exceeding its reserve, budget shrink and underflow-safe clamping. Test execution is pending.
+
+### Implementation note — renderer accounting decision
+
+Source audit confirmed that host D3D12 resources are allocated through the host device on the same adapter queried by DXGI. The query's process-wide `CurrentUsage` is therefore the right shared signal for committed host resources, render targets, depth/UAV images, twins and buffers. Manually summing `HOST_TEXTURES`, `MADE`, `ALIVE`, BVH and title-pool counters into that value would double-count overlapping categories. Those counters remain for category diagnostics and cache decisions only.
