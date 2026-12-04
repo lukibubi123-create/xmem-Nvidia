@@ -157,7 +157,11 @@ def discover_proton_versions() -> list[tuple[str, str]]:
             resolved = str(path.resolve(strict=True))
         except OSError:
             continue
-        if resolved in seen or not os.access(Path(resolved) / "files/bin/wine", os.X_OK):
+        if (
+            resolved in seen
+            or not os.access(Path(resolved) / "files/bin/wine", os.X_OK)
+            or not os.access(Path(resolved) / "files/bin/wineserver", os.X_OK)
+        ):
             continue
         seen.add(resolved)
         found.append((path.name, resolved))
