@@ -1,15 +1,13 @@
-Source: victory-xmem-gui
+Source: victory-xmem-project
 Section: games
 Priority: optional
 Maintainer: VIctory xmem project
-Build-Depends: gettext, dpkg-dev
+Build-Depends: dpkg-dev
 Standards-Version: 4.7.0
 Rules-Requires-Root: no
 
-Package: victory-xmem-gui
+Package: victory-xmem-project
 Architecture: all
-Depends: python3, python3-gi, gir1.2-gtk-4.0 (>= 4.10), gir1.2-adw-1 (>= 1.5)
-Description: VIctory xmem desktop app and bundled project
- GTK4/libadwaita desktop application with the complete VIctory xmem project
- scripts and source tree. A writable per-user project copy is prepared on
- first launch; downloads and build products stay in the user's data directory.
+Description: VIctory xmem project source and runtime scripts
+ The source tree and runtime scripts used by XMem. Build dependencies,
+ game files, Proton, Vulkan drivers, and NVIDIA kernel modules are not bundled.
