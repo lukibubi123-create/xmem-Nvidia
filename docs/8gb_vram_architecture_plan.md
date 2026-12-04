@@ -118,11 +118,11 @@ The precise accounting formula must be derived from the existing Vulkan allocato
 - [x] Step E: title pool policy (live budget plus adaptive NVIDIA renderer reserve; 65% is provisional).
 - [x] Step F: opportunistic resource pressure (existing texture admission/eviction and mip policies already consume the same DXGI budget signal).
 - [ ] Step G: validation and tuning.
-- [x] Added a dedicated Windows CI workflow for `cargo test -p victory-gpu --lib`; first run failed during test execution, serial diagnostic rerun configured.
+- [x] Added a dedicated Windows CI workflow for `cargo test -p victory-gpu --lib`; both parallel and serial test runs failed.
 
 ### Implementation note — atomic reservation
 
-The first runtime change uses a compare-exchange reservation on `LIVE_VRAM` before calling Vulkan. Failed Vulkan allocations roll the reservation back; pool destruction and deferred destruction release it through the same checked helper. The existing per-vendor capacity policy is unchanged. Unit tests cover boundaries, release/rollback arithmetic and concurrent callers. Test execution is pending.
+The first runtime change uses a compare-exchange reservation on `LIVE_VRAM` before calling Vulkan. Failed Vulkan allocations roll the reservation back; pool destruction and deferred destruction release it through the same checked helper. The existing per-vendor capacity policy is unchanged. Unit tests cover boundaries, release/rollback arithmetic and concurrent callers. Their execution has not yet been confirmed.
 
 ### Implementation note — live budget input and renderer accounting
 
@@ -136,7 +136,7 @@ where renderer current use is estimated as `process usage - LIVE_VRAM`. This avo
 
 No duplicate per-resource global byte ledger is added: the process-wide driver accounting already covers committed host resources, targets, depth/UAV images, twins and buffers on the adapter. Existing class-specific counters remain useful for diagnostics and targeted eviction.
 
-The calculation is covered by unit tests for available headroom, renderer usage exceeding its reserve, budget shrink and underflow-safe clamping. Test execution is pending.
+The calculation has unit tests for available headroom, renderer usage exceeding its reserve, budget shrink and underflow-safe clamping. The Windows test job has not yet completed successfully, so these tests are not validated.
 
 ### Implementation note — renderer accounting decision
 
@@ -144,33 +144,40 @@ Source audit confirmed that host D3D12 resources are allocated through the host 
 
 ### Implementation note — adaptive NVIDIA reserve
 
-The initial NVIDIA profile keeps at least 65% of the live process budget for renderer resources, or the existing 50%-of-reachable-VRAM reserve if that is larger. The remaining share is the title-pool ceiling, further reduced when the renderer already uses more than its reserve. This is a conservative starting point derived directionally from the README's 12 GB measurements; it is not claimed to be optimal. `VICTORY_UM_CARD_KEEP_MB` remains an explicit absolute override. Unit tests cover the 8/12 GB scaling, the baseline floor and override behavior. Test execution is pending.
+The initial NVIDIA profile keeps at least 65% of the live process budget for renderer resources, or the existing 50%-of-reachable-VRAM reserve if that is larger. The remaining share is the title-pool ceiling, further reduced when the renderer already uses more than its reserve. This is a conservative starting point derived directionally from the README's 12 GB measurements; it is not claimed to be optimal. `VICTORY_UM_CARD_KEEP_MB` remains an explicit absolute override. Unit tests cover the 8/12 GB scaling, the baseline floor and override behavior. Their execution has not yet been confirmed.
 
 ### Implementation note — opportunistic pressure paths
 
 The existing texture `room()` admission, `let_go_idle()` eviction planning, pool block reclamation and `over_cap()` mip reduction already use the host adapter's DXGI budget/usage. They remain class-specific pressure mechanisms under the same process-wide budget signal; the new title-pool governor does not duplicate their counters or replace their fence-safe lifetime rules.
 
-
 ### Validation follow-up — dedicated GPU test job
 
-A dedicated Windows workflow was added at `.github/workflows/victory-gpu.yml`. It runs `cargo test -p victory-gpu --lib`, which includes the Windows-gated tests in `um.rs` that were not covered by the existing HLE/shader test job.
+A dedicated Windows workflow was added at `.github/workflows/victory-gpu.yml`. It runs `cargo test -p victory-gpu --lib`, including Windows-gated tests in `um.rs` that were not covered by the existing HLE/shader test job.
 
-The first run (GitHub Actions run #1, commit `7ffa36a`) compiled `victory-gpu` and started 336 tests. Five tests were reported failed in `descriptor::host` and `descriptor::noneutral`; the test process then terminated with Windows `STATUS_ACCESS_VIOLATION` (`0xc0000005`) before emitting the normal test summary. The captured log excerpt does not contain the individual assertion/panic details, so the root cause is not yet established.
+The initial parallel run (commit `7ffa36a`) started 336 tests. Five failures were reported in descriptor-related tests, followed by a Windows `STATUS_ACCESS_VIOLATION` (`0xc0000005`) before a normal test summary. At that point, the captured output did not expose the individual assertion details.
 
-A static follow-up review checked the admission formula and lifetime paths:
+### Validation follow-up — serial diagnostic rerun
+
+The workflow was changed in commit `6a57768` to run:
+
+`cargo test -p victory-gpu --lib -- --test-threads=1 --nocapture`
+
+The serial rerun (run #4, commit `6a57768`) **also failed**. Serial execution rules out parallel test scheduling as the sole explanation. The captured output identifies these assertion failures:
+
+- `descriptor::host::tests::a_structured_view_made_raw_passes_the_host_check` — `raw_window(4, 0, 100, 20).is_none()` assertion failed at `descriptor/host.rs:5778`.
+- `descriptor::host::tests::raw_twins_show_the_views_bytes` — equality assertion failed at `descriptor/host.rs:5806`.
+- `descriptor::host::tests::slots_held_for_lack_of_room_come_back_when_there_is_room` — equality assertion failed at `descriptor/host.rs:5998`.
+- `descriptor::host::tests::views_off_their_elements_are_told` — `off_elements(8, 0, true, 4, true)` assertion failed at `descriptor/host.rs:5901`.
+
+After these failures, the test process terminated with `STATUS_ACCESS_VIOLATION (0xc0000005)` while proceeding through the descriptor tests. The log excerpt does not establish the access-violation cause or prove that the new `um.rs` governor caused the descriptor assertions. The serial run did not produce a normal test summary; the full `victory-gpu` test suite therefore remains failed/unvalidated.
+
+No tests were skipped or weakened, and no runtime source was changed as part of this diagnostic rerun. Next work must isolate the failing descriptor tests and the access violation, establish whether they reproduce on the base branch, and separately verify the new `um.rs` tests. Do not mark Step G complete until the full suite and the target RTX 3070 behavior have been validated.
+
+### Static review status
+
+The following points have been reviewed in source, but are not runtime-validated:
 - `CurrentUsage - LIVE_VRAM` estimates the renderer's current share before applying the renderer reserve.
 - The resulting total title-pool ceiling is bounded by the static reachable-BAR policy ceiling.
 - New reservations use compare-exchange; Vulkan allocation failure rolls them back.
 - Pool destruction and deferred destruction release the reservation when the final view is gone.
 - A shrinking driver budget blocks further title-pool admissions but does not relocate or invalidate existing pools.
-
-This is a source review only, not a runtime validation. Remaining validation includes the dedicated test result, the broader project build/check, and measured 8 GB behavior on the target RTX 3070.
-
-
-### Validation follow-up — serial diagnostic rerun
-
-The workflow was updated in commit `6a57768` to run the test binary serially with captured output and full Rust backtraces:
-
-`cargo test -p victory-gpu --lib -- --test-threads=1 --nocapture`
-
-This isolates failures that depend on test parallelism/shared global state and should preserve panic/assertion output. No runtime source was changed in this diagnostic step. The new CI run is triggered by the workflow commit; its result is pending. Do not interpret the first run's five reported failures as proven regressions in the VRAM governor until the serial run provides more detail.
