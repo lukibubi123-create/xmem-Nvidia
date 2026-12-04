@@ -6,7 +6,7 @@ This is the durable handoff for future agent sessions. Read it before investigat
 
 - Repository: `lukibubi123-create/xmem-Nvidia`
 - Default branch: `main`
-- Project: VIctory xmem NVIDIA path, Rust HLE/GPU code, Vulkan unified-memory layer, launcher and GTK desktop GUI.
+- Project: VIctory xmem NVIDIA path, Rust HLE/GPU code, Vulkan unified-memory layer, and project runtime/scripts. The GTK desktop application lives in the separate `lukibubi123-create/xmem-launcher` repository.
 - User's target environment: PikaOS (Debian Sid), NVIDIA driver 620; user travels, so do not assume the target machine is currently available.
 - User does not want driver downgrades.
 - Respond in German. Be concise and technically transparent.
@@ -30,15 +30,16 @@ This is the durable handoff for future agent sessions. Read it before investigat
 - Source-level launch-path review: `run.conf` is sourced with automatic export enabled, and the launcher starts Proton/Wine through child processes, so `VKD3D_CONFIG` is inherited by Proton and VKD3D-Proton. This verifies environment propagation by the shell process chain, not that the installed Proton Experimental build recognizes the option or that the game actually uses the desired mapping.
 - Next runtime check on the user's machine: inspect VKD3D-Proton logs to confirm `small_vram_rebar` is recognized and the ReBAR path is active. Then compare transfer activity/frame times. Do not call runtime behavior verified until this is observed.
 
-## GUI, package, and Proton selection
+## Launcher separation and project package
 
-- GTK4/libadwaita desktop GUI is merged into `main` (PR #5, squash commit `a8d80a0d86e5e6b4a7b89e881da6d1735f1aa6e6`).
-- GUI default language is English, with German localization. The German “Warm pipelines” label is intentionally “Pipelines verlegen”.
-- GUI invokes existing project scripts/modes rather than reimplementing game/runtime logic. It provides Play, shader preparation, pipeline warming, diagnostics, settings, debug launch, live output, and cancellation.
-- Proton selector discovers installed versions from the same locations used by `env.sh`, offers “Automatic (env.sh)” by default, and persists an explicit choice in `run.conf`. It can retain a configured path even if it is not currently detected.
-- Debian package build/release automation is merged: `debian/build-deb.sh` and `.github/workflows/debian-release.yml`; tags matching `v*` build and validate a `.deb`, generate SHA256SUMS, and attach both to a GitHub Release.
-- GUI/package CI previously built and installed the package on Ubuntu 24.04 and performed a GTK startup smoke test under Xvfb/D-Bus. This does not validate game launch or PikaOS runtime.
-- User reported the first tagged release worked. If exact current release assets/status matter, inspect GitHub rather than relying on that report.
+- The GTK4/libadwaita desktop application is **not part of this repository anymore**. It lives in the separate repository `lukibubi123-create/xmem-launcher`; do not add GUI code, desktop metadata, icons, translations, or GTK dependencies back here unless the user explicitly changes that architecture.
+- The extraction was merged by PR #17, “Separate desktop GUI into XMem Launcher”, on 2026-12-04. Merge commit: `ca918df02d28366b9f08b133b270668199e7083e`.
+- This repository now builds the project/runtime Debian package `victory-xmem-project` (source package and binary package name), not a GUI package. Its project tree is installed at `/usr/share/victory-xmem/project`; the standalone launcher currently expects that location.
+- The launcher is a separate front-end and must invoke the documented project scripts/actions. Keep runtime implementation, scripts, and project configuration here; do not duplicate them in the launcher repository. Do not invent or silently rename commands.
+- The extracted launcher currently provides game launch, shader preparation, pipeline warming, diagnostics, setup/repair, diagnostics-profile build, project/game-dump/Proton selection, NVIDIA logging and queue-telemetry settings, language preferences, streamed output, and cancellation. Treat the launcher repository's README and `AGENTS.md` as authoritative for its UI scope.
+- The launcher creates a writable project workspace under `~/.local/share/victory-xmem/project` from the packaged source while preserving runtime/user data. Do not change this data layout or overwrite user data casually.
+- The project package contains source/runtime files only; it does not bundle game dumps, Steam/Proton, NVIDIA drivers, or third-party toolchains. Package build/inspection belongs to the project-package workflow; it is not a GTK startup test.
+- The launcher/project API, compatibility negotiation, and automatic project installation/update management are not yet a settled contract. Agree on the interface and lifecycle before changing either repository to implement them.
 
 ## Rust input recording/replay and test status
 
