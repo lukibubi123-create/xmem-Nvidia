@@ -823,7 +823,16 @@ fn told_at(c: &Canon, cell: &AtomicU32, handle: u64) {
 }
 
 pub(crate) fn forgotten(i: u32, generation: u32) {
-    let c = canon();
+    // Resource release can happen before the title ever needs the canonical
+    // record heap. Do not initialize the GPU-backed record system just to
+    // invalidate a record that was never mirrored.
+    let at = READY.load(Acquire);
+    if at == 0 {
+        return;
+    }
+    // SAFETY: READY is published only after the process-lifetime Canon has
+    // finished initialization in canon().
+    let c = unsafe { &*(at as *const Canon) };
     let key = key_of(i, generation);
     let slot = c.shards[shard_of(key)]
         .lock()
