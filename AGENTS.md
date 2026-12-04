@@ -161,3 +161,23 @@ This is the durable handoff for future agent sessions. Read it before investigat
 - The launcher may invoke only an explicitly documented project interface. Exact actions, arguments, progress/status protocol, exit/cancellation semantics, metadata schema, feature IDs, and version policy are still open design items.
 - Do not modify doctor.sh, run.sh, setup/build scripts, or other established runtime scripts merely to accommodate the launcher. Prefer a separately designed additive entry point if required. No runtime/interface implementation is authorized by the architecture document alone.
 - Keep both repositories' AGENTS.md files synchronized when cross-repository decisions or implementation status change. The architecture document is the detailed requirements source; this file is the concise project-side handoff.
+
+
+## Current launcher/project command contract — 2026-12-04
+
+- The source-derived current interface is documented in the launcher repository at docs/project-interface-current.md. This file is the detailed reference; keep it in sync when actual launcher invocations or project script semantics change.
+- The user is satisfied with current launcher functionality. Preserve existing actions and behavior while developing the separate update mechanism.
+- Current launcher invocations from the selected project working directory:
+  - game: ./run.sh play
+  - shaders: ./run.sh shaders
+  - pipeline warm: ./run.sh warm
+  - full diagnostics: ./run.sh doctor
+  - debug game start: ./run.sh play VICTORY_UM_LOG=2
+  - setup: ./setup.sh; after explicit Microsoft license acceptance: /usr/bin/env ACCEPT_MS_LICENSE=1 ./setup.sh
+  - diagnostics build: /usr/bin/env PROFILE=diag ./build.sh
+- run.sh accepts doctor|shaders|warm|play. Doctor forwards trailing args to tools/doctor.sh; other modes accept trailing VAR=value environment overrides. The project doctor emits PASS/WARN/FAIL, exits 1 if any FAIL exists and 0 otherwise. run.sh play invokes doctor --brief before launching.
+- Launcher streams combined stdout/stderr as UTF-8 (replacement for invalid bytes), closes stdin, runs one task at a time in a new process session, reports the process exit code, and requests cancellation by sending SIGTERM to the process group. This is not a structured progress protocol or guaranteed descendant shutdown.
+- Launcher UI reads/writes GAME, PROTON, VICTORY_UM_LOG, and VICTORY_UM_SUBMIT_LOG in run.conf while preserving other lines. Do not overwrite unknown settings.
+- This is the current functional baseline, not a versioned machine-readable API. No machine-readable progress/status channel or interface-version/capability query currently exists.
+- Do not modify doctor.sh, run.sh, setup.sh, build.sh, or other established scripts merely to formalize the current interface or implement update management. Any such change needs a specific reviewed design and explicit authorization.
+- No runtime or launcher code was changed when documenting this interface.
