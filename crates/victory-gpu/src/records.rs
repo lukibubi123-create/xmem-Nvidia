@@ -225,8 +225,9 @@ impl Table {
     }
 }
 
+static TABLE: OnceLock<Option<Table>> = OnceLock::new();
+
 fn table() -> Option<&'static Table> {
-    static TABLE: OnceLock<Option<Table>> = OnceLock::new();
     TABLE
         .get_or_init(|| {
             Table::new(
@@ -236,6 +237,12 @@ fn table() -> Option<&'static Table> {
             )
         })
         .as_ref()
+}
+
+// Descriptor creation/release can precede canonical record-system setup.
+// Such events must not allocate the GPU-backed table as a side effect.
+fn table_if_initialized() -> Option<&'static Table> {
+    TABLE.get().and_then(Option::as_ref)
 }
 
 struct Places {
@@ -340,7 +347,7 @@ impl Places {
 }
 
 fn row(at: usize, view: Option<&View>) {
-    let Some(t) = table() else {
+    let Some(t) = table_if_initialized() else {
         return;
     };
     if at >= ROWS {
