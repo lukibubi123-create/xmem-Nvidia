@@ -556,7 +556,7 @@ fn symbol<T: Copy>(library: *mut c_void, name: &std::ffi::CStr) -> Option<T> {
     Some(unsafe { std::mem::transmute_copy(&at) })
 }
 
-fn card_memory(memory: &MemoryProperties, vendor: u32) -> Option<(u32, u64)> {
+fn card_memory(memory: &MemoryProperties, vendor: u32) -> Option<(u32, u64, u64)> {
     let kinds = &memory.kinds[..memory.types as usize];
     let kind = kinds
         .iter()
