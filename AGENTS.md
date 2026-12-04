@@ -120,7 +120,8 @@ This is the durable handoff for future agent sessions. Read it before investigat
 ## Debian full-project package — 2026-12-04
 
 - PR #13: https://github.com/lukibubi123-create/xmem-Nvidia/pull/13, branch
-  `feature/bundled-debian-project`, currently open and not merged.
+  `feature/bundled-debian-project`, merged 2026-12-04 via
+  `c3ef1850f76c930f31cabb59cd3c86761b165983`.
 - Debian package version is 0.2.0; the existing binary package name
   `victory-xmem-gui` is retained for in-place upgrades.
 - The package stages the complete repository source/runtime tree under
@@ -136,5 +137,32 @@ This is the durable handoff for future agent sessions. Read it before investigat
   dependencies and request explicit Microsoft SDK/MSVC license acceptance.
 - Package CI now builds/installs the .deb, launches the GUI under Xvfb, and
   checks that the writable workspace contains the scripts and Rust sources.
-  At handoff, workflow run 47353879213 is still in progress; no package build,
-  CI pass, or PikaOS runtime test is yet claimed.
+  PR workflow run `47353879213` completed successfully; subsequent main push
+  workflow `47366717351` also completed successfully. Hosted GTK smoke tests
+  passed; no PikaOS runtime test is yet claimed.
+
+
+## Post-package GPU follow-up — 2026-12-04
+
+- PR #14, "Keeping up no 3", merged via
+  `beeed513cba8f7fff29ec186111da3150f8d4310`; no open PRs were present at
+  the handoff check.
+- `env.sh` now prefers NVIDIA if any NVIDIA PCI display-class device is
+  present, avoiding selection of an AMD integrated GPU on hybrid systems.
+  `VICTORY_GPU` remains an explicit override.
+- `crates/victory-gpu/src/pool.rs` adds optional fullest-block-first texture
+  allocation (`VICTORY_POOL_FULLEST=1`, off by default), plus metrics for
+  small textures that must use 64 KiB blocks and per-kind block occupancy.
+  A new unit test covers fullest-block selection, draining blocks, and leaving
+  pieces. README replay notes say no consistent gain was measured, so it
+  remains opt-in.
+- PR #14 touched `env.sh`, `crates/victory-gpu/src/pool.rs`,
+  `nvidia/README.md`, and the related documentation/code path (verify exact
+  changed filenames in GitHub before editing this area).
+- PR #14 PR checks all passed: NVIDIA Vulkan layer build, Desktop GUI package,
+  Rust victory-hle/victory-shader tests at head
+  `5144b0025908975052c4b848060a648f932464c4`.
+- After merge, all three push workflows passed on current main
+  `beeed513cba8f7fff29ec186111da3150f8d4310`: NVIDIA Vulkan layer build,
+  Desktop GUI package, and Rust tests. Current main has no open PRs.
+- No target-machine PikaOS/NVIDIA 620 runtime validation is claimed.
