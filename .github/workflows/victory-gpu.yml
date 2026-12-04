@@ -29,3 +29,23 @@ jobs:
         env:
           RUST_BACKTRACE: full
         run: cargo test -p victory-gpu --lib -- --test-threads=1 --nocapture
+
+  main-baseline:
+    name: cargo test -p victory-gpu on main (serial baseline)
+    runs-on: windows-latest
+    steps:
+      - name: Check out main
+        uses: actions/checkout@v5
+        with:
+          ref: main
+
+      - name: Install stable Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo dependencies and build output
+        uses: Swatinem/rust-cache@v2
+
+      - name: Run victory-gpu unit tests serially on main
+        env:
+          RUST_BACKTRACE: full
+        run: cargo test -p victory-gpu --lib -- --test-threads=1 --nocapture
