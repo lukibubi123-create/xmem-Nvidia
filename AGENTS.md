@@ -115,3 +115,26 @@ This is the durable handoff for future agent sessions. Read it before investigat
 - For PR #10 head `43388adf95f1a07c70baf0f779910a6ad2200d2b`, GitHub Actions run `47341438525` (NVIDIA Vulkan layer build) completed successfully and run `47341438538` (Rust `victory-hle` and `victory-shader` tests) completed successfully. These are hosted CI results, not target-machine runtime validation.
 - PR #10 was merged into `main` with merge commit `a9e66bbb4ef7def8762ef26ce133cdfc9b14a73a`; its head branch was `pr9-safety-vram-tuning`. The PR is closed and merged, not draft or open.
 - No target-machine runtime validation is claimed. Wave64 correctness/performance, fence behavior under real D3D12 queues, texture upload correctness, and 8 GB memory pressure still need testing on PikaOS with driver 620.
+
+
+## Debian full-project package — 2026-12-04
+
+- PR #13: https://github.com/lukibubi123-create/xmem-Nvidia/pull/13, branch
+  `feature/bundled-debian-project`, currently open and not merged.
+- Debian package version is 0.2.0; the existing binary package name
+  `victory-xmem-gui` is retained for in-place upgrades.
+- The package stages the complete repository source/runtime tree under
+  `/usr/share/victory-xmem/project`, excluding Git metadata, Actions,
+  Debian packaging, build outputs, and the private agent handoff file.
+- The GUI creates a writable managed copy at
+  `$XDG_DATA_HOME/victory-xmem/project` (default
+  `~/.local/share/victory-xmem/project`). Package-version changes refresh
+  shipped source files while preserving `run.conf`, `deps/`, `local/`,
+  and `target/`. Existing valid manually selected project paths remain in use.
+- Project files are bundled; game dumps, Steam/Proton, NVIDIA drivers, and
+  third-party toolchains are not. `setup.sh` continues to fetch pinned
+  dependencies and request explicit Microsoft SDK/MSVC license acceptance.
+- Package CI now builds/installs the .deb, launches the GUI under Xvfb, and
+  checks that the writable workspace contains the scripts and Rust sources.
+  At handoff, workflow run 47353879213 is still in progress; no package build,
+  CI pass, or PikaOS runtime test is yet claimed.
