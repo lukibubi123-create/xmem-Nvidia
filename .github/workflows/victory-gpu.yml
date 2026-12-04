@@ -25,7 +25,24 @@ jobs:
       - name: Cache Cargo dependencies and build output
         uses: Swatinem/rust-cache@v2
 
-      - name: Run victory-gpu unit tests serially
+      - name: Isolate descriptor tests that failed in the full run
+        env:
+          RUST_BACKTRACE: full
+        shell: pwsh
+        run: |
+          $tests = @(
+            "descriptor::host::tests::a_structured_view_made_raw_passes_the_host_check",
+            "descriptor::host::tests::raw_twins_show_the_views_bytes",
+            "descriptor::host::tests::slots_held_for_lack_of_room_come_back_when_there_is_room",
+            "descriptor::host::tests::views_off_their_elements_are_told"
+          )
+          foreach ($test in $tests) {
+            Write-Host "===== Isolated test: $test ====="
+            cargo test -p victory-gpu --lib $test -- --exact --nocapture
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
+
+      - name: Run complete victory-gpu unit tests serially
         env:
           RUST_BACKTRACE: full
         run: cargo test -p victory-gpu --lib -- --test-threads=1 --nocapture
