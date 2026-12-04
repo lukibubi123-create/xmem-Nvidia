@@ -132,7 +132,7 @@ install_missing_tools() {
       run_privileged apt-get install -y --no-install-recommends "${packages[@]}" || return 1
       ;;
     *arch*)
-      run_privileged pacman -Sy --needed --noconfirm "${packages[@]}" || return 1
+      run_privileged pacman -S --needed --noconfirm "${packages[@]}" || return 1
       ;;
     *fedora*|*rhel*)
       run_privileged dnf install -y "${packages[@]}" || return 1
