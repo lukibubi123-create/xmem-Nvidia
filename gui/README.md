@@ -34,9 +34,11 @@ sudo apt install ./dist/victory-xmem-gui_0.2.0_all.deb
 
 The package supplies the application and project files; it does not bundle
 large third-party toolchains or proprietary components. The first setup still
-downloads/builds the pinned project dependencies and may require additional
-system build tools (which `setup.sh` checks and lists). It does not install a
-game dump, Steam/Proton, Vulkan drivers, or NVIDIA kernel modules. The user
+downloads/builds the pinned project dependencies. If required system build
+tools are missing, setup requests administrator authorization through
+PolicyKit (`pkexec`) and installs the distribution packages automatically on
+Debian/Ubuntu, Arch, and Fedora. It does not install a game dump, Steam/Proton,
+Vulkan drivers, or NVIDIA kernel modules. The user
 must explicitly accept Microsoft's Windows SDK/MSVC license before those
 components are fetched.
 
