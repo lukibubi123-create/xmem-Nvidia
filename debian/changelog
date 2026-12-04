@@ -1,4 +1,12 @@
-victory-xmem-gui (0.1.0-1) unstable; urgency=medium
+victory-xmem-gui (0.2.0-1) unstable; urgency=medium
+
+  * Bundle the complete project source and runtime scripts in the Debian package.
+  * Prepare and update a writable per-user project workspace from the packaged
+    source, keeping downloaded dependencies and build products out of system paths.
+  * Keep existing user project selections and run.conf settings intact.
+
+ -- VIctory xmem project <noreply@example.invalid>  Fri, 04 Dec 2026 16:00:00 +0000
+
 
   * Initial GTK4/libadwaita desktop front-end.
   * English default with German translation.
