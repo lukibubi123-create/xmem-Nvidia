@@ -64,6 +64,8 @@ jobs:
         run: bash -n setup.sh env.sh run.sh build.sh tools/play-wine.sh tools/doctor.sh tests/proton-runtime.sh
       - name: Test Proton runtime selection
         run: bash tests/proton-runtime.sh
+      - name: Test GTK GUI callbacks
+        run: python3 tests/gui-callbacks.py
       - name: Build Debian package
         run: bash debian/build-deb.sh
       - name: Inspect package
