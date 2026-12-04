@@ -237,3 +237,24 @@ Run #18 (commit `7908811`) confirms the previous `records::forgotten()` guard wa
 A second initialization path was then identified. `descriptor::forget()` calls `records::entry_made(i, None)` before `records::forgotten()`. `entry_made()` calls `row()`, and `row()` previously called the lazy `table()` accessor. That accessor constructs the GPU-backed record table on first use. Thus the crash can occur during the test's initial `create_srv()`, before the guarded `forgotten()` callback is reached.
 
 Commit `ec97717` moves the table `OnceLock` to module scope and adds `table_if_initialized()`. Descriptor row updates now use only an already-initialized table; canonical record-system setup remains the only path that initializes it. This preserves updates after initialization while preventing early descriptor events from allocating GPU resources. The change is source-reviewed but not yet CI-confirmed. The next run must first verify the isolated resource-release test, then the full serial suite and the focused governor tests.
+
+
+### Run #19 — the remaining isolated crash is a test-fixture bug, not the table guard
+
+Run #19 (commit `ec97717`) shows:
+- The four isolated `descriptor::host` tests pass.
+- `descriptor::tests::views_at_new_addresses_add_no_entries` passes.
+- `descriptor::tests::views_die_with_their_resource` still terminates with `STATUS_ACCESS_VIOLATION (0xc0000005)` in isolation, before the full feature suite can run.
+- The serial `main` baseline also reaches `views_die_with_their_resource` and terminates with the same access violation. This is not unique to the feature branch.
+
+The previous investigation stopped one call too late. The test sets `resource = 0x7777_0000usize as This` and passes it to `create_srv()`. On Windows, `record()` calls `records::describe()`; `describe()` calls `kind()`; for a non-null shader resource, `kind()` calls `resource::buffer_bytes()`. That function calls `resource(this)`, which directly dereferences `this` as `*const Resource`. The test's fabricated address is not a valid `Resource` object, so the test invokes undefined behavior and predictably can access-violate before `forget()` is reached.
+
+Consequences:
+- The `forgotten()` guard and `table_if_initialized()` change were not validated by this test; neither is proven to fix this crash.
+- Do not add more runtime guards to accommodate this invalid test pointer.
+- Repair the test fixture first: provide a valid in-memory `Resource` object with the correct layout/lifetime (including the Windows `Hosted` field), or restructure the test to exercise resource-index invalidation without passing an invented COM/resource pointer through `create_srv()`. Keep the test's actual contract: stale generation after resource release and a distinct generation when a slot is reused.
+- Then run the test alone on both feature and main. Only after it is valid should its result be used to judge the runtime change.
+
+The other full-suite failures remain a separate issue. The feature run's four isolated descriptor tests pass but the full suite reintroduces the queue and raw-element assertions; the main baseline also fails those corresponding assertions. They must be investigated independently for shared global state/order and the RAW_ALIGN branch delta. No claim is made that the suite is green.
+
+Run #19: https://github.com/lukibubi123-create/xmem-Nvidia/actions/runs/47447788711
