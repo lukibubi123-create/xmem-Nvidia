@@ -206,3 +206,12 @@ Run #11 confirmed that both raw-view alignment tests pass after commit `eed94da`
 The feature branch test was corrected to assert that held slots remain held across frame advancement, that a rewritten held slot is released as the new write, and that `room()` restores the original order in a separate queue where neither held write was replaced. Runtime queue behavior was not changed. This is a test-semantics correction, not a claim that the full suite passes.
 
 In the same run, the `main` baseline still reported `views_off_their_elements_are_told` with the old `RAW_ALIGN=4` declaration; this is expected to remain a main-only failure because the feature branch has corrected the constant to 16. The full feature suite was not reached because the isolated queue test stopped the job. The Windows access violation on the main baseline remains unresolved and is not attributed to the governor.
+
+
+### Validation follow-up — run #13 and access-violation isolation
+
+Run #13 (commit `010fb1b`) confirms all four isolated descriptor tests pass on the feature branch after the raw-alignment and queue-test corrections. The serial full-suite run then starts all 336 `victory-gpu` tests and passes through the descriptor host/noneutral tests and `descriptor::tests::views_at_new_addresses_add_no_entries`, but the test executable still exits with Windows `STATUS_ACCESS_VIOLATION (0xc0000005)` before producing a normal test summary. The output begins reporting `descriptor::tests::views_die_with_their_resource` at the end, making that test a candidate for isolation, not a proven crash site.
+
+The same run's main-baseline job still fails the old raw-alignment and queue assertions and also exits with `0xc0000005`; therefore it cannot establish that the remaining access violation is unique to the feature branch. Its source revision is main commit `5fe75d2`, and the toolchain is pinned to Rust 1.98.1.
+
+Commit `b032457` extends the feature-branch CI's isolated-test stage to run `descriptor::tests::views_at_new_addresses_add_no_entries` and `descriptor::tests::views_die_with_their_resource` separately before the full suite. This should distinguish a crash inside one of those tests from a failure caused by accumulated global descriptor/record state or test-process teardown. No runtime fix is made based only on the current log. The VRAM governor remains unvalidated until its focused tests and the complete suite pass; RTX 3070 hardware validation is still outstanding.
