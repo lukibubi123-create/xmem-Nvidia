@@ -197,3 +197,12 @@ A source-level comparison of the failing assertions found that `RAW_ALIGN` was d
 The feature branch now changes only that constant from 4 to 16 (commit `eed94da`). This is a targeted correction to the existing host-view contract, not a weakening or removal of tests. The dedicated Windows workflow is triggered by the branch push and will verify the four isolated descriptor tests before running the complete `victory-gpu` suite.
 
 One reported failure, `slots_held_for_lack_of_room_come_back_when_there_is_room`, exercises the texture queue's hold/release ordering and is independent of raw-view alignment. It remains a separate unresolved failure until the next test run gives its exact assertion output. The access violation also remains unexplained. No claim is made that the GPU suite or the VRAM governor is now validated.
+
+
+### Validation follow-up — held texture queue test semantics
+
+Run #11 confirmed that both raw-view alignment tests pass after commit `eed94da`. The isolated queue test then failed with an exact mismatch: at frame 101, `due()` returned only the two unheld slots, while the assertion expected all four. This is consistent with the implementation: `hold()` sets the held entry's due frame to `u64::MAX`; only an explicit `room()` or `wake()` releases it. Advancing the frame alone cannot release it. The old test comment/assertion described a time-based release that the queue API does not implement, and its later call to `room(5)` also contradicted the earlier implied release at frame 101.
+
+The feature branch test was corrected to assert that held slots remain held across frame advancement, that a rewritten held slot is released as the new write, and that `room()` restores the original order in a separate queue where neither held write was replaced. Runtime queue behavior was not changed. This is a test-semantics correction, not a claim that the full suite passes.
+
+In the same run, the `main` baseline still reported `views_off_their_elements_are_told` with the old `RAW_ALIGN=4` declaration; this is expected to remain a main-only failure because the feature branch has corrected the constant to 16. The full feature suite was not reached because the isolated queue test stopped the job. The Windows access violation on the main baseline remains unresolved and is not attributed to the governor.
