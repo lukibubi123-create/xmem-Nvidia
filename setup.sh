@@ -208,6 +208,22 @@ step_tools() {
         python3 -m venv "$deps/.venv-check" >/dev/null 2>&1 || { echo "python3 venv support is still unavailable."; exit 1; }
         rm -rf "$deps/.venv-check"
       else
+        if ! command -v "$t" >/dev/null; then
+          case "$t" in
+            clang-cl|lld-link|llvm-lib)
+              found=$(versioned "$t" || true)
+              [ -n "$found" ] && ln -sfn "$found" "$deps/bin/$t"
+              ;;
+            widl)
+              for found in x86_64-w64-mingw32-widl $(compgen -c widl- 2>/dev/null); do
+                if command -v "$found" >/dev/null; then
+                  ln -sfn "$(command -v "$found")" "$deps/bin/widl"
+                  break
+                fi
+              done
+              ;;
+          esac
+        fi
         command -v "$t" >/dev/null || { echo "Required tool is still unavailable after package installation: $t"; exit 1; }
       fi
     done
