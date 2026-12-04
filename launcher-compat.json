@@ -1,0 +1,13 @@
+{
+  "interface_version": 1,
+  "required_features": [
+    "game_launch",
+    "shader_processing",
+    "pipeline_warmup"
+  ],
+  "recommended_features": [
+    "system_diagnostics",
+    "project_setup",
+    "diagnostics_build"
+  ]
+}
