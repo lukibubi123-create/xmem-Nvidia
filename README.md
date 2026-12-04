@@ -1,4 +1,4 @@
-# VIctory xmem for NVIDIA fork by Lukibubi with gui and deb package and some additional debugging tools
+# VIctory xmem for NVIDIA fork by Lukibubi with additional debugging tools
 
 [VIctory](https://github.com/Marvisak/VIctory) on Linux with an NVIDIA RTX
 card, built on [VIctory-xmem](https://github.com/lobomfz/VIctory-xmem). The
@@ -133,17 +133,22 @@ Settings go after the mode, or in `run.conf`:
 
 The NVIDIA settings are in [nvidia/README.md](nvidia/README.md#settings).
 
-## Desktop GUI (experimental)
+## Debian package
 
-A small GTK4/libadwaita desktop front-end is under development. It launches the
-existing `run.sh`, `setup.sh`, and `build.sh` scripts rather than duplicating
-their runtime logic. It provides game start, shader preparation, pipeline warm,
-system diagnostics, project settings and live task output. English is the
-default UI language; German includes the deliberately playful label
-“Pipelines verlegen”.
+The project source can be packaged separately from the desktop application:
 
-See [gui/README.md](gui/README.md) for the current package build instructions.
-The GUI is experimental and has not yet been runtime-tested on PikaOS.
+```sh
+sudo apt install dpkg-dev
+bash debian/build-deb.sh
+sudo apt install ./dist/victory-xmem-project_0.4.0_all.deb
+```
+
+The GTK4/libadwaita desktop application now lives in the separate
+[XMem Launcher repository](https://github.com/lukibubi123-create/xmem-launcher).
+It is not part of this runtime project and can be installed independently.
+The launcher expects this project's source package at
+`/usr/share/victory-xmem/project`.
+
 
 ## Patches
 
