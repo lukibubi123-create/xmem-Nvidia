@@ -343,7 +343,7 @@ class MainWindow(Adw.ApplicationWindow):
                 callback(Path(file.get_path()))
         dialog.destroy()
 
-    def choose_project(self, *_):
+    def choose_project(self, *_args):
         self.choose_folder(_("Choose project folder"), self.set_project)
 
     def set_project(self, path: Path) -> None:
@@ -357,10 +357,10 @@ class MainWindow(Adw.ApplicationWindow):
         self.refresh_project_label()
         self.status.set_text(_("Project selected"))
 
-    def browse_game(self, *_):
+    def browse_game(self, *_args):
         self.choose_folder(_("Choose game dump folder"), lambda path: self.game_entry.set_text(str(path)))
 
-    def save_settings(self, *_):
+    def save_settings(self, *_args):
         if not self.project.is_dir():
             self.settings_status.set_text(_("Choose a project folder first."))
             return
@@ -385,7 +385,7 @@ class MainWindow(Adw.ApplicationWindow):
         mark = self.log_buffer.create_mark(None, self.log_buffer.get_end_iter(), False)
         self.log_view.scroll_mark_onscreen(mark)
 
-    def confirm_setup(self, *_):
+    def confirm_setup(self, *_args):
         dialog = Adw.MessageDialog.new(
             self,
             _("Setup may download Microsoft's Windows SDK and MSVC."),
@@ -459,7 +459,7 @@ class MainWindow(Adw.ApplicationWindow):
         self.append_log(f"\n{message}\n")
         return GLib.SOURCE_REMOVE
 
-    def cancel_task(self, *_):
+    def cancel_task(self, *_args):
         if self.process and self.process.poll() is None:
             try:
                 os.killpg(self.process.pid, 15)
