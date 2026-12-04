@@ -187,4 +187,13 @@ The following points have been reviewed in source, but are not runtime-validated
 
 Run #8 (commit `373e70f`) added isolated descriptor tests and a `main` comparison. Both jobs failed on the same descriptor assertions. The comparison was not valid evidence against the feature branch: the workflow explicitly installed `dtolnay/rust-toolchain@stable`, overriding the repository's pinned `rust-toolchain.toml` (`channel = "1.98.1"`). Thus even the `main` baseline was not tested with the project's declared compiler.
 
-Corrected in commit `a0c39f0`: removed both stable-toolchain overrides and made each job print `rustup show active-toolchain`, allowing the checked-out branch's `rust-toolchain.toml` to select the compiler. Run #9 is in progress. Until it completes, the descriptor failures are classified as an invalid CI-toolchain result, not as confirmed runtime regressions or as evidence that the branch is clean.
+Corrected in commit `a0c39f0`: removed both stable-toolchain overrides and made each job print `rustup show active-toolchain`, allowing the checked-out branch's `rust-toolchain.toml` to select the compiler. Run #9 completed with the pinned `1.98.1` toolchain. The isolated feature test and the full `main` baseline still failed, so the stable-toolchain override was a separate CI defect but not the cause of these assertions.
+
+
+### Descriptor test follow-up — raw-view alignment
+
+A source-level comparison of the failing assertions found that `RAW_ALIGN` was declared as 4 while the surrounding implementation comments and the tests consistently specify a 16-byte host raw-view alignment. This affected the raw-window admission check, raw-twin window rounding, and `off_elements` behavior. The same mismatch is present on `main`; it is not introduced by the VRAM-governor changes.
+
+The feature branch now changes only that constant from 4 to 16 (commit `eed94da`). This is a targeted correction to the existing host-view contract, not a weakening or removal of tests. The dedicated Windows workflow is triggered by the branch push and will verify the four isolated descriptor tests before running the complete `victory-gpu` suite.
+
+One reported failure, `slots_held_for_lack_of_room_come_back_when_there_is_room`, exercises the texture queue's hold/release ordering and is independent of raw-view alignment. It remains a separate unresolved failure until the next test run gives its exact assertion output. The access violation also remains unexplained. No claim is made that the GPU suite or the VRAM governor is now validated.
