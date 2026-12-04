@@ -149,3 +149,19 @@ The initial NVIDIA profile keeps at least 65% of the live process budget for ren
 ### Implementation note — opportunistic pressure paths
 
 The existing texture `room()` admission, `let_go_idle()` eviction planning, pool block reclamation and `over_cap()` mip reduction already use the host adapter's DXGI budget/usage. They remain class-specific pressure mechanisms under the same process-wide budget signal; the new title-pool governor does not duplicate their counters or replace their fence-safe lifetime rules.
+
+
+### Validation follow-up — dedicated GPU test job
+
+A dedicated Windows workflow was added at `.github/workflows/victory-gpu.yml`. It runs `cargo test -p victory-gpu --lib`, which includes the Windows-gated tests in `um.rs` that were not covered by the existing HLE/shader test job.
+
+The first run (GitHub Actions run #1, commit `7ffa36a`) successfully checked out the branch, installed stable Rust and completed the Cargo cache step. At the time of this note, the test command itself is still running; no pass/fail result is claimed yet.
+
+A static follow-up review checked the admission formula and lifetime paths:
+- `CurrentUsage - LIVE_VRAM` estimates the renderer's current share before applying the renderer reserve.
+- The resulting total title-pool ceiling is bounded by the static reachable-BAR policy ceiling.
+- New reservations use compare-exchange; Vulkan allocation failure rolls them back.
+- Pool destruction and deferred destruction release the reservation when the final view is gone.
+- A shrinking driver budget blocks further title-pool admissions but does not relocate or invalidate existing pools.
+
+This is a source review only, not a runtime validation. Remaining validation includes the dedicated test result, the broader project build/check, and measured 8 GB behavior on the target RTX 3070.
