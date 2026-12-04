@@ -42,5 +42,7 @@ Vulkan drivers, or NVIDIA kernel modules. The user
 must explicitly accept Microsoft's Windows SDK/MSVC license before those
 components are fetched.
 
-No root privileges are needed to run the GUI. Project setup/build steps run as
-the logged-in user and keep their mutable files in the per-user workspace.
+Do not launch the GUI with `sudo`: it runs as the logged-in user so settings
+and project files retain the correct ownership. Only system package installation
+is elevated through PolicyKit. Project setup/build steps run as the logged-in
+user and keep their mutable files in the per-user workspace.
