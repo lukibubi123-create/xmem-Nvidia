@@ -67,7 +67,7 @@ pkg() {
   case "$(distro)" in
     *arch*)
       case "$t" in
-        xz) echo xz;; python3) echo python;; ninja) echo ninja;; glslangValidator) echo glslang;;
+        xz) echo xz;; python3|python3-venv) echo python;; ninja) echo ninja;; glslangValidator) echo glslang;;
         clang-cl) echo clang;; lld-link) echo lld;; llvm-lib) echo llvm;;
         x86_64-w64-mingw32-gcc) echo mingw-w64-gcc;; x86_64-w64-mingw32-strip) echo mingw-w64-binutils;;
         widl) echo wine;; cargo|rustup) echo rustup;; systemd-run) echo systemd;; unshare) echo util-linux;;
@@ -75,7 +75,7 @@ pkg() {
       esac;;
     *fedora*|*rhel*)
       case "$t" in
-        xz) echo xz;; ninja) echo ninja-build;; glslangValidator) echo glslang;;
+        xz) echo xz;; python3-venv) echo python3-venv;; ninja) echo ninja-build;; glslangValidator) echo glslang;;
         clang-cl) echo clang;; lld-link) echo lld;; llvm-lib) echo llvm;;
         x86_64-w64-mingw32-gcc) echo mingw64-gcc;; x86_64-w64-mingw32-strip) echo mingw64-binutils;;
         widl) echo mingw64-tools;; cargo|rustup) echo rustup;; systemd-run) echo systemd;; unshare) echo util-linux;;
@@ -100,6 +100,47 @@ install_hint() {
     *debian*|*ubuntu*) echo "  sudo apt install $pkgs";;
     *) echo "  (packages for: $*)";;
   esac
+}
+
+run_privileged() {
+  if (( EUID == 0 )); then
+    "$@"
+  elif command -v pkexec >/dev/null 2>&1; then
+    pkexec "$@"
+  else
+    echo "Cannot request administrator privileges: pkexec is not installed."
+    echo "Install the missing packages manually with:"
+    install_hint "$@"
+    return 1
+  fi
+}
+
+install_missing_tools() {
+  local tools=("$@") packages=() tool
+  for tool in "${tools[@]}"; do
+    packages+=("$(pkg "$tool")")
+  done
+  mapfile -t packages < <(printf '%s\n' "${packages[@]}" | sort -u)
+  echo "The following system packages are missing: ${packages[*]}"
+  echo "Requesting administrator permission to install them…"
+  case "$(distro)" in
+    *debian*|*ubuntu*)
+      run_privileged apt-get update || return 1
+      run_privileged apt-get install -y --no-install-recommends "${packages[@]}" || return 1
+      ;;
+    *arch*)
+      run_privileged pacman -Sy --needed --noconfirm "${packages[@]}" || return 1
+      ;;
+    *fedora*|*rhel*)
+      run_privileged dnf install -y "${packages[@]}" || return 1
+      ;;
+    *)
+      echo "Automatic installation is not configured for this distribution."
+      install_hint "${tools[@]}"
+      return 1
+      ;;
+  esac
+  echo "System packages installed."
 }
 
 # A tool also found under a versioned name (clang-cl-20, /usr/lib/llvm-20/bin,
@@ -149,13 +190,21 @@ step_tools() {
   for t in git curl unzip tar xz python3 ninja glslangValidator x86_64-w64-mingw32-gcc x86_64-w64-mingw32-strip widl cargo rustup make flex bison systemd-run unshare; do
     command -v "$t" >/dev/null || missing+=("$t")
   done
+  if ! python3 -m venv --help >/dev/null 2>&1; then
+    missing+=(python3-venv)
+  fi
   if [ -z "${PROTON_DIR:-}" ]; then
     command -v wine >/dev/null || missing+=(wine)
   fi
   if (( ${#missing[@]} )); then
-    echo "install first: ${missing[*]}"
-    install_hint "${missing[@]}"
-    exit 1
+    install_missing_tools "${missing[@]}" || exit 1
+    for t in "${missing[@]}"; do
+      if [ "$t" = python3-venv ]; then
+        python3 -m venv --help >/dev/null 2>&1 || { echo "python3 venv support is still unavailable."; exit 1; }
+      else
+        command -v "$t" >/dev/null || { echo "Required tool is still unavailable after package installation: $t"; exit 1; }
+      fi
+    done
   fi
   if ! "$deps/venv/bin/python3" -c "import mesonbuild, mako, yaml, packaging" 2>/dev/null; then
     python3 -m venv "$deps/venv"
