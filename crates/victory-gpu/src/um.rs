@@ -233,6 +233,36 @@ unsafe impl Sync for Um {}
 static STATS: [AtomicU64; 8] = [const { AtomicU64::new(0) }; 8];
 static LIVE_VRAM: AtomicU64 = AtomicU64::new(0);
 
+/// Reserve local VRAM before asking Vulkan for the allocation. A separate
+/// load/check followed by fetch_add lets concurrent callers pass the same
+/// limit, so the reservation itself must be a compare-exchange loop.
+fn reserve_vram(counter: &AtomicU64, bytes: u64, limit: u64) -> bool {
+    let mut current = counter.load(Ordering::Acquire);
+    loop {
+        let Some(next) = current.checked_add(bytes) else {
+            return false;
+        };
+        if next > limit {
+            return false;
+        }
+        match counter.compare_exchange_weak(
+            current,
+            next,
+            Ordering::AcqRel,
+            Ordering::Acquire,
+        ) {
+            Ok(_) => return true,
+            Err(actual) => current = actual,
+        }
+    }
+}
+
+/// Release a reservation exactly once when its backing allocation goes away.
+fn release_vram(counter: &AtomicU64, bytes: u64) {
+    let previous = counter.fetch_sub(bytes, Ordering::AcqRel);
+    debug_assert!(previous >= bytes, "VRAM reservation underflow");
+}
+
 const CARD_KEPT_FOR_HOST: u64 = 12 << 30;
 const CARD_FOR_TITLE_AT_LEAST: u64 = 1 << 30;
 
@@ -708,7 +738,7 @@ impl Um {
 
     fn card_memory(&self, bytes: u64) -> Option<(u64, usize)> {
         let (kind, room) = self.vram?;
-        if LIVE_VRAM.load(Ordering::Relaxed).saturating_add(bytes) > room {
+        if !reserve_vram(&LIVE_VRAM, bytes, room) {
             static LEFT: AtomicU64 = AtomicU64::new(0);
             let times = LEFT.fetch_add(1, Ordering::Relaxed) + 1;
             if times.is_power_of_two() {
@@ -721,9 +751,13 @@ impl Um {
             }
             return None;
         }
-        let got = self.memory_of(bytes, kind)?;
-        LIVE_VRAM.fetch_add(bytes, Ordering::Relaxed);
-        Some(got)
+        match self.memory_of(bytes, kind) {
+            Some(got) => Some(got),
+            None => {
+                release_vram(&LIVE_VRAM, bytes);
+                None
+            }
+        }
     }
 
     fn memory_of(&self, bytes: u64, memory_type: u32) -> Option<(u64, usize)> {
@@ -921,7 +955,7 @@ pub fn pool_gone(id: u32) {
         state.pools[id as usize] = None;
         drop(state);
         if was_vram {
-            LIVE_VRAM.fetch_sub(bytes, Ordering::Relaxed);
+            release_vram(&LIVE_VRAM, bytes);
         }
         let _closed = lazy::pool_closing(id as usize);
         unsafe { (um.free)(um.device, memory, std::ptr::null()) };
@@ -1034,7 +1068,7 @@ fn forget(um: &Um, state: &mut State, at: usize, len: usize) {
         if pool.dead && pool.views == 0 {
             let memory = pool.memory;
             if pool.vram {
-                LIVE_VRAM.fetch_sub(pool.bytes, Ordering::Relaxed);
+                release_vram(&LIVE_VRAM, pool.bytes);
             }
             state.pools[id as usize] = None;
             let _closed = lazy::pool_closing(id as usize);
@@ -1525,4 +1559,41 @@ mod tests {
         assert_eq!(card_kept_for_host_with(NVIDIA, 8 << 30, Some(3072)), 3 << 30);
         assert_eq!(card_kept_for_host_with(AMD, 16 << 30, None), 12 << 30);
     }
-}
+
+    #[test]
+    fn vram_reservations_obey_the_limit_and_release_exactly() {
+        let used = AtomicU64::new(0);
+        assert!(reserve_vram(&used, 6, 10));
+        assert_eq!(used.load(Ordering::Acquire), 6);
+        assert!(!reserve_vram(&used, 5, 10));
+        assert_eq!(used.load(Ordering::Acquire), 6);
+        release_vram(&used, 2);
+        assert_eq!(used.load(Ordering::Acquire), 4);
+        assert!(reserve_vram(&used, 6, 10));
+        assert_eq!(used.load(Ordering::Acquire), 10);
+        assert!(!reserve_vram(&used, 1, 10));
+        release_vram(&used, 10);
+        assert_eq!(used.load(Ordering::Acquire), 0);
+    }
+
+    #[test]
+    fn concurrent_vram_reservations_cannot_exceed_the_limit() {
+        use std::sync::Arc;
+        use std::sync::atomic::AtomicUsize;
+
+        let used = Arc::new(AtomicU64::new(0));
+        let accepted = Arc::new(AtomicUsize::new(0));
+        std::thread::scope(|scope| {
+            for _ in 0..16 {
+                let used = Arc::clone(&used);
+                let accepted = Arc::clone(&accepted);
+                scope.spawn(move || {
+                    if reserve_vram(&used, 1, 4) {
+                        accepted.fetch_add(1, Ordering::Relaxed);
+                    }
+                });
+            }
+        });
+        assert_eq!(accepted.load(Ordering::Relaxed), 4);
+        assert_eq!(used.load(Ordering::Acquire), 4);
+    }
