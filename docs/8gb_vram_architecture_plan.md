@@ -258,3 +258,23 @@ Consequences:
 The other full-suite failures remain a separate issue. The feature run's four isolated descriptor tests pass but the full suite reintroduces the queue and raw-element assertions; the main baseline also fails those corresponding assertions. They must be investigated independently for shared global state/order and the RAW_ALIGN branch delta. No claim is made that the suite is green.
 
 Run #19: https://github.com/lukibubi123-create/xmem-Nvidia/actions/runs/47447788711
+
+
+### Follow-up — why the descriptor test uses `0x7777_0000`
+
+The test's comment and assertions establish the intended use of this value: it is a synthetic resource identity, not a real COM object. The test deliberately reuses the same address across a simulated release so it can verify two invariants:
+
+1. `forget(resource)` invalidates the descriptor record associated with that resource address.
+2. Recreating a view with the same resource address produces a different descriptor generation, so a stale record cannot be mistaken for the new one.
+
+This test is present in the original `lobomfz/VIctory-xmem` initial commit (`3d997853`, 2026-11-28), as is the current `records::kind()` classification path. It was therefore not introduced by the NVIDIA fork or by this VRAM-governor branch. The repository history does not expose an earlier revision that explains the author's choice beyond the test's own comment and behavior.
+
+The Windows-only descriptor recording path makes the mismatch explicit: `create_srv()` calls `record()`; on Windows, `record()` calls `records::describe()`; `describe()` calls `kind()`; and `kind()` calls `resource::buffer_bytes()` for a non-null `View::Shader`. `buffer_bytes()` treats that value as a real `Resource` pointer and dereferences it. The fake identity is therefore valid for the descriptor-index/generation unit being tested, but invalid for the full Windows `create_srv()` path now exercised by CI.
+
+This also explains the platform discrepancy: outside Windows, the `records::describe()` call in `record()` is compiled out, so the synthetic pointer is only stored as an integer identity and is not dereferenced. The Windows test path exposes the mismatch.
+
+The correct repair should preserve the original unit-test purpose rather than simply replace the sentinel with an arbitrary allocated object. Preferred options, in order:
+- Separate the generation/invalidation test from the Windows host-record classification path, using the narrowest internal helper that tests the resource-key and generation behavior without dereferencing a COM pointer.
+- If the full `create_srv()` path itself must be covered, use a genuinely valid test `Resource` with its complete Windows layout and lifetime; do not fabricate a `This` pointer.
+
+No runtime behavior was changed in this investigation. The two record-table initialization guards remain unvalidated by this test until the fixture/path is corrected and the focused Windows test passes.
