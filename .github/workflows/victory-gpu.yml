@@ -19,8 +19,9 @@ jobs:
       - name: Check out repository
         uses: actions/checkout@v5
 
-      - name: Install stable Rust
-        uses: dtolnay/rust-toolchain@stable
+      # rust-toolchain.toml is the source of truth. Do not override it with stable.
+      - name: Show project Rust toolchain
+        run: rustup show active-toolchain
 
       - name: Cache Cargo dependencies and build output
         uses: Swatinem/rust-cache@v2
@@ -56,8 +57,9 @@ jobs:
         with:
           ref: main
 
-      - name: Install stable Rust
-        uses: dtolnay/rust-toolchain@stable
+      # The checked-out main branch's rust-toolchain.toml is authoritative here too.
+      - name: Show main Rust toolchain
+        run: rustup show active-toolchain
 
       - name: Cache Cargo dependencies and build output
         uses: Swatinem/rust-cache@v2
