@@ -1,3 +1,4 @@
+
 # VIctory xmem desktop app
 
 GTK4/libadwaita front-end for the existing project scripts. It does not replace
@@ -5,21 +6,21 @@ or reimplement `run.sh`, `setup.sh`, or `build.sh`.
 
 ## Features
 
-- Start the game (`./run.sh play`), run a verbose debug play (`VICTORY_UM_LOG=2`), prepare shaders, warm pipelines, and run
-  the full system doctor.
+- Start the game, prepare shaders, warm pipelines, and run system diagnostics.
 - Run project setup/repair and build the diagnostics profile.
-- Select the project folder and game dump folder. The Proton dropdown scans the same standard install locations as `env.sh` when the UI starts; choose a detected version or leave `Automatic (env.sh)` selected. The selection is saved as `PROTON=` in `run.conf`.
-- Edit the supported settings in the project's `run.conf`:
-  `GAME`, `PROTON`, `VICTORY_UM_LOG`, and `VICTORY_UM_SUBMIT_LOG`.
+- The Debian package includes the complete project source and scripts. On
+  first launch, the GUI creates a writable copy in
+  `~/.local/share/victory-xmem/project` and selects it automatically.
+- Package upgrades refresh the managed source files while preserving
+  `run.conf`, downloaded dependencies (`deps/`), runtime data (`local/`),
+  and build output (`target/`).
+- Select a separate game dump folder and configure Proton, NVIDIA logging,
+  queue telemetry, and language.
 - Stream task output into the GUI and cancel a running task.
-- English is the default UI language; German is selected automatically for a
-  German desktop locale. The language can be selected in Settings (restart
-  required). German deliberately translates “Warm pipelines” as
-  **“Pipelines verlegen”**.
 
 The selected project directory and UI language are stored in
 `~/.config/victory-xmem/preferences.ini`. Project runtime settings remain in
-the project's `run.conf`.
+the selected project's `run.conf`.
 
 ## Build a Debian package
 
@@ -28,12 +29,16 @@ On Debian, Debian Sid, or PikaOS:
 ```sh
 sudo apt install gettext dpkg-dev python3-gi gir1.2-gtk-4.0 gir1.2-adw-1
 bash debian/build-deb.sh
-sudo apt install ./dist/victory-xmem-gui_0.1.0_all.deb
+sudo apt install ./dist/victory-xmem-gui_0.2.0_all.deb
 ```
 
-The package installs the desktop app only. It does not install the game,
-Proton, Vulkan drivers, NVIDIA kernel modules, or project build dependencies.
-Choose the existing xmem-Nvidia checkout in the app after installation.
+The package supplies the application and project files; it does not bundle
+large third-party toolchains or proprietary components. The first setup still
+downloads/builds the pinned project dependencies and may require additional
+system build tools (which `setup.sh` checks and lists). It does not install a
+game dump, Steam/Proton, Vulkan drivers, or NVIDIA kernel modules. The user
+must explicitly accept Microsoft's Windows SDK/MSVC license before those
+components are fetched.
 
-No root privileges are needed to run the GUI. Project setup/build steps may
-still require the same system tools and permissions as their shell scripts.
+No root privileges are needed to run the GUI. Project setup/build steps run as
+the logged-in user and keep their mutable files in the per-user workspace.

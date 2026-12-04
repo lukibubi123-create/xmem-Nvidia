@@ -6,11 +6,45 @@ on:
     paths:
       - "gui/**"
       - "debian/**"
+      - "setup.sh"
+      - "run.sh"
+      - "build.sh"
+      - "env.sh"
+      - "crates/**"
+      - "nvidia/**"
+      - "patches/**"
+      - "tools/**"
+      - "config/**"
+      - "apps/**"
+      - "scripts/**"
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - "rust-toolchain.toml"
+      - "rustfmt.toml"
+      - "run.conf"
+      - "victory.example.toml"
       - ".github/workflows/gui-package.yml"
   pull_request:
     paths:
       - "gui/**"
       - "debian/**"
+      - "setup.sh"
+      - "run.sh"
+      - "build.sh"
+      - "env.sh"
+      - "crates/**"
+      - "nvidia/**"
+      - "patches/**"
+      - "tools/**"
+      - "config/**"
+      - "apps/**"
+      - "scripts/**"
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - "rust-toolchain.toml"
+      - "rustfmt.toml"
+      - "run.conf"
+      - "victory.example.toml"
       - ".github/workflows/gui-package.yml"
   workflow_dispatch:
 
@@ -30,23 +64,28 @@ jobs:
         run: bash debian/build-deb.sh
       - name: Inspect package
         run: |
-          dpkg-deb --info dist/victory-xmem-gui_0.1.0_all.deb
-          dpkg-deb --contents dist/victory-xmem-gui_0.1.0_all.deb
+          dpkg-deb --info dist/victory-xmem-gui_0.2.0_all.deb
+          dpkg-deb --contents dist/victory-xmem-gui_0.2.0_all.deb
       - name: Install package and smoke-test GTK startup
         run: |
-          sudo apt-get install -y ./dist/victory-xmem-gui_0.1.0_all.deb
+          sudo apt-get install -y ./dist/victory-xmem-gui_0.2.0_all.deb
           config=$(mktemp -d)
           set +e
-          timeout 8s xvfb-run -a dbus-run-session -- env XDG_CONFIG_HOME="$config" /usr/bin/victory-xmem
+          timeout 8s xvfb-run -a dbus-run-session -- env XDG_CONFIG_HOME="$config" XDG_DATA_HOME="$config/data" /usr/bin/victory-xmem
           status=$?
           set -e
-          rm -rf "$config"
           if [ "$status" -ne 124 ]; then
             echo "GUI did not remain open for the smoke-test window (exit $status)"
+            rm -rf "$config"
             exit 1
           fi
+          test -x "$config/data/victory-xmem/project/setup.sh"
+          test -x "$config/data/victory-xmem/project/run.sh"
+          test -f "$config/data/victory-xmem/project/crates/victory-hle/Cargo.toml"
+          test -f "$config/data/victory-xmem/project/.packaged-project-version"
+          rm -rf "$config"
       - uses: actions/upload-artifact@v4
         with:
           name: victory-xmem-gui-deb
-          path: dist/victory-xmem-gui_0.1.0_all.deb
+          path: dist/victory-xmem-gui_0.2.0_all.deb
           if-no-files-found: error

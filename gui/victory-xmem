@@ -7,6 +7,7 @@ import locale
 import os
 from pathlib import Path
 import shlex
+import shutil
 import subprocess
 import threading
 import configparser
@@ -20,6 +21,10 @@ APP_ID = "io.github.lukibubi123-create.xmem-nvidia"
 APP_NAME = "VIctory xmem"
 DATA_DIR = Path("/usr/share/victory-xmem")
 LOCALE_DIR = DATA_DIR / "locale"
+PROJECT_SOURCE_DIR = DATA_DIR / "project"
+PROJECT_VERSION_FILE = DATA_DIR / "project-version"
+USER_DATA_DIR = Path(os.environ.get("XDG_DATA_HOME", Path.home() / ".local/share")) / "victory-xmem"
+MANAGED_PROJECT_DIR = USER_DATA_DIR / "project"
 USER_DIR = Path(os.environ.get("XDG_CONFIG_HOME", Path.home() / ".config")) / "victory-xmem"
 PREFS_FILE = USER_DIR / "preferences.ini"
 
@@ -50,6 +55,38 @@ LANG = PREFS.get("ui", "language", fallback=desktop_language())
 _TRANSLATION = gettext.translation("victory-xmem", localedir=LOCALE_DIR,
                                     languages=[LANG], fallback=True)
 _ = _TRANSLATION.gettext
+
+
+def ignore_project_state(directory: str, names: list[str]) -> set[str]:
+    ignored = {".git", ".github", ".githooks", "debian", "dist", "deps", "local", "target"}
+    if Path(directory) == PROJECT_SOURCE_DIR:
+        ignored.add("run.conf")
+    return ignored.intersection(names)
+
+
+def prepare_managed_project() -> Path | None:
+    """Create/update a writable project copy while preserving user state."""
+    if not PROJECT_SOURCE_DIR.is_dir():
+        return None
+    try:
+        version = PROJECT_VERSION_FILE.read_text(encoding="utf-8").strip()
+    except OSError:
+        version = "unknown"
+    marker = MANAGED_PROJECT_DIR / ".packaged-project-version"
+    try:
+        current = marker.read_text(encoding="utf-8").strip() if marker.is_file() else ""
+        if current != version or not (MANAGED_PROJECT_DIR / "run.sh").is_file():
+            MANAGED_PROJECT_DIR.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copytree(PROJECT_SOURCE_DIR, MANAGED_PROJECT_DIR,
+                            dirs_exist_ok=True, ignore=ignore_project_state)
+            if not (MANAGED_PROJECT_DIR / "run.conf").exists():
+                shutil.copy2(PROJECT_SOURCE_DIR / "run.conf", MANAGED_PROJECT_DIR / "run.conf")
+            temporary = marker.with_suffix(".tmp")
+            temporary.write_text(version + "\n", encoding="utf-8")
+            temporary.replace(marker)
+        return MANAGED_PROJECT_DIR
+    except OSError:
+        return None
 
 
 def save_preferences() -> None:
@@ -128,7 +165,15 @@ def read_run_conf(path: Path) -> dict[str, str]:
 class MainWindow(Adw.ApplicationWindow):
     def __init__(self, app: Adw.Application):
         super().__init__(application=app, title=APP_NAME, default_width=900, default_height=680)
-        self.project = Path(PREFS.get("project", "path", fallback="")).expanduser()
+        saved_project = PREFS.get("project", "path", fallback="").strip()
+        saved_path = Path(saved_project).expanduser() if saved_project else None
+        if saved_path is not None and saved_path.is_dir():
+            self.project = saved_path
+        else:
+            self.project = prepare_managed_project() or Path("/nonexistent")
+            if self.project.is_dir():
+                PREFS.set("project", "path", str(self.project))
+                save_preferences()
         self.process: subprocess.Popen[str] | None = None
         self.worker: threading.Thread | None = None
         self.busy = False
