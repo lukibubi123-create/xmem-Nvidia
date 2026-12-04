@@ -82,7 +82,7 @@ def prepare_managed_project() -> Path | None:
             if not (MANAGED_PROJECT_DIR / "run.conf").exists():
                 shutil.copy2(PROJECT_SOURCE_DIR / "run.conf", MANAGED_PROJECT_DIR / "run.conf")
             temporary = marker.with_suffix(".tmp")
-            temporary.write_text(version + "\\n", encoding="utf-8")
+            temporary.write_text(version + "\n", encoding="utf-8")
             temporary.replace(marker)
         return MANAGED_PROJECT_DIR
     except OSError:
