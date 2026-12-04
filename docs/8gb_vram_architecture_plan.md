@@ -181,3 +181,10 @@ The following points have been reviewed in source, but are not runtime-validated
 - New reservations use compare-exchange; Vulkan allocation failure rolls them back.
 - Pool destruction and deferred destruction release the reservation when the final view is gone.
 - A shrinking driver budget blocks further title-pool admissions but does not relocate or invalidate existing pools.
+
+
+### Validation correction — CI toolchain mismatch
+
+Run #8 (commit `373e70f`) added isolated descriptor tests and a `main` comparison. Both jobs failed on the same descriptor assertions. The comparison was not valid evidence against the feature branch: the workflow explicitly installed `dtolnay/rust-toolchain@stable`, overriding the repository's pinned `rust-toolchain.toml` (`channel = "1.98.1"`). Thus even the `main` baseline was not tested with the project's declared compiler.
+
+Corrected in commit `a0c39f0`: removed both stable-toolchain overrides and made each job print `rustup show active-toolchain`, allowing the checked-out branch's `rust-toolchain.toml` to select the compiler. Run #9 is in progress. Until it completes, the descriptor failures are classified as an invalid CI-toolchain result, not as confirmed runtime regressions or as evidence that the branch is clean.
