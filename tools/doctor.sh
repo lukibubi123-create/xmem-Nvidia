@@ -16,6 +16,7 @@ say() { # level, what, why
   [ $brief = 1 ] && [ "$1" = PASS ] && return
   printf '%-4s %s%s\n' "$1" "$2" "${3:+: $3}"
 }
+select_wine_runtime || { say FAIL "Wine/Proton runtime" "configured runtime could not be selected"; exit 1; }
 # Versions as numbers to compare: 615.71.09 -> 615071009.
 vnum() { awk -F. '{printf "%d%03d%03d\n", $1, $2, $3}' <<<"$1"; }
 

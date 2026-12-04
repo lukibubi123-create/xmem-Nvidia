@@ -75,6 +75,9 @@ if [ -f "$root/run.conf" ]; then
   set +a
 fi
 for kv in "$@"; do case "$kv" in *=*) export "$kv";; esac; done
+# CLI overrides may change PROTON/USE_SYSTEM_WINE: recompute both executables
+# only after all run.conf and command-line settings have been applied.
+select_wine_runtime || exit 1
 # VICTORY_UM_LAYER_DISABLE=1: without NVIDIA's layer (unified memory then
 # falls back to copies). The layer is named in VK_INSTANCE_LAYERS, and the
 # loader keeps a layer named there whatever its disable_environment says.

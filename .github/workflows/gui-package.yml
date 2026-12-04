@@ -60,15 +60,19 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y gettext dpkg-dev python3-gi gir1.2-gtk-4.0 gir1.2-adw-1 xvfb dbus-x11
+      - name: Check shell script syntax
+        run: bash -n setup.sh env.sh run.sh build.sh tools/play-wine.sh tools/doctor.sh tests/proton-runtime.sh
+      - name: Test Proton runtime selection
+        run: bash tests/proton-runtime.sh
       - name: Build Debian package
         run: bash debian/build-deb.sh
       - name: Inspect package
         run: |
-          dpkg-deb --info dist/victory-xmem-gui_0.2.0_all.deb
-          dpkg-deb --contents dist/victory-xmem-gui_0.2.0_all.deb
+          dpkg-deb --info dist/victory-xmem-gui_0.3.0_all.deb
+          dpkg-deb --contents dist/victory-xmem-gui_0.3.0_all.deb
       - name: Install package and smoke-test GTK startup
         run: |
-          sudo apt-get install -y ./dist/victory-xmem-gui_0.2.0_all.deb
+          sudo apt-get install -y ./dist/victory-xmem-gui_0.3.0_all.deb
           config=$(mktemp -d)
           set +e
           timeout 8s xvfb-run -a dbus-run-session -- env XDG_CONFIG_HOME="$config" XDG_DATA_HOME="$config/data" /usr/bin/victory-xmem
@@ -87,5 +91,5 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: victory-xmem-gui-deb
-          path: dist/victory-xmem-gui_0.2.0_all.deb
+          path: dist/victory-xmem-gui_0.3.0_all.deb
           if-no-files-found: error

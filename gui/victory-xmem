@@ -9,6 +9,7 @@ from pathlib import Path
 import shlex
 import shutil
 import subprocess
+import sys
 import threading
 import configparser
 
@@ -27,6 +28,17 @@ USER_DATA_DIR = Path(os.environ.get("XDG_DATA_HOME", Path.home() / ".local/share
 MANAGED_PROJECT_DIR = USER_DATA_DIR / "project"
 USER_DIR = Path(os.environ.get("XDG_CONFIG_HOME", Path.home() / ".config")) / "victory-xmem"
 PREFS_FILE = USER_DIR / "preferences.ini"
+
+
+def read_app_version() -> str:
+    try:
+        version = PROJECT_VERSION_FILE.read_text(encoding="utf-8").strip()
+        return version or "development"
+    except OSError:
+        return "development"
+
+
+APP_VERSION = read_app_version()
 
 
 def desktop_language() -> str:
@@ -121,23 +133,35 @@ def update_run_conf(path: Path, values: dict[str, str]) -> None:
 
 
 def discover_proton_versions() -> list[tuple[str, str]]:
-    """Mirror env.sh's Proton search locations and keep only usable installs."""
+    """Find custom Proton builds in common Steam roots, excluding backup copies."""
     home = Path.home()
+    steam_roots = [
+        home / ".local/share/Steam",
+        home / ".steam/steam",
+        home / ".steam/root",
+        home / ".var/app/com.valvesoftware.Steam/data/Steam",
+    ]
     candidates: list[Path] = [
         Path("/usr/share/steam/compatibilitytools.d/proton-cachyos-slr"),
     ]
-    candidates.extend(sorted((home / ".local/share/Steam/compatibilitytools.d").glob("GE-Proton*")))
-    candidates.append(home / ".local/share/Steam/steamapps/common/Proton - Experimental")
-    candidates.extend(sorted((home / ".local/share/Steam/steamapps/common").glob("Proton*")))
+    for root in steam_roots:
+        candidates.extend(sorted((root / "compatibilitytools.d").glob("*")))
+        candidates.extend(sorted((root / "steamapps/common").glob("Proton*")))
 
     found: list[tuple[str, str]] = []
     seen: set[str] = set()
     for path in candidates:
+        if "backup" in path.name.lower():
+            continue
         try:
             resolved = str(path.resolve(strict=True))
         except OSError:
             continue
-        if resolved in seen or not os.access(Path(resolved) / "files/bin/wine", os.X_OK):
+        if (
+            resolved in seen
+            or not os.access(Path(resolved) / "files/bin/wine", os.X_OK)
+            or not os.access(Path(resolved) / "files/bin/wineserver", os.X_OK)
+        ):
             continue
         seen.add(resolved)
         found.append((path.name, resolved))
@@ -190,6 +214,17 @@ class MainWindow(Adw.ApplicationWindow):
         switcher = Gtk.StackSwitcher(stack=self.stack)
         header.pack_start(switcher)
         outer.append(self.stack)
+
+        footer = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL)
+        footer.set_margin_start(12)
+        footer.set_margin_end(12)
+        footer.set_margin_top(4)
+        footer.set_margin_bottom(8)
+        version_label = Gtk.Label(label=f"Version {APP_VERSION}", xalign=1)
+        version_label.add_css_class("dim-label")
+        version_label.set_hexpand(True)
+        footer.append(version_label)
+        outer.append(footer)
 
         self.build_home()
         self.build_settings()
@@ -376,17 +411,19 @@ class MainWindow(Adw.ApplicationWindow):
         self.project_label.set_text(str(self.project) if self.project.is_dir() else _("No project selected"))
 
     def choose_folder(self, title: str, callback) -> None:
-        dialog = Gtk.FileChooserNative.new(title, self, Gtk.FileChooserAction.SELECT_FOLDER,
-                                           _("Select"), _("Cancel"))
-        dialog.connect("response", lambda dlg, response: self._folder_response(dlg, response, callback))
-        dialog.show()
+        dialog = Gtk.FileDialog.new()
+        dialog.set_title(title)
+        dialog.select_folder(self, None, self._folder_response, callback)
 
-    def _folder_response(self, dialog, response, callback) -> None:
-        if response == Gtk.ResponseType.ACCEPT:
-            file = dialog.get_file()
-            if file and file.get_path():
-                callback(Path(file.get_path()))
-        dialog.destroy()
+    def _folder_response(self, dialog, result, callback) -> None:
+        try:
+            file = dialog.select_folder_finish(result)
+        except GLib.Error as error:
+            if not error.matches(Gio.io_error_quark(), Gio.IOErrorEnum.CANCELLED):
+                self.status.set_text(_("Could not select folder: ") + str(error))
+            return
+        if file and file.get_path():
+            callback(Path(file.get_path()))
 
     def choose_project(self, *_args):
         self.choose_folder(_("Choose project folder"), self.set_project)
@@ -431,8 +468,7 @@ class MainWindow(Adw.ApplicationWindow):
         self.log_view.scroll_mark_onscreen(mark)
 
     def confirm_setup(self, *_args):
-        dialog = Adw.MessageDialog.new(
-            self,
+        dialog = Adw.AlertDialog.new(
             _("Setup may download Microsoft's Windows SDK and MSVC."),
             _("If those components are missing, setup requires accepting Microsoft's license. Read the terms at https://go.microsoft.com/fwlink/?LinkId=2086102. Only continue if you agree.")
         )
@@ -441,8 +477,15 @@ class MainWindow(Adw.ApplicationWindow):
         dialog.set_default_response("cancel")
         dialog.set_close_response("cancel")
         dialog.set_response_appearance("accept", Adw.ResponseAppearance.SUGGESTED)
-        dialog.connect("response", lambda _dialog, response: self.run_script("setup", accept_license=True) if response == "accept" else None)
-        dialog.present()
+        dialog.choose(self, None, self._setup_confirmation_response, None)
+
+    def _setup_confirmation_response(self, dialog, result, _user_data) -> None:
+        try:
+            response = dialog.choose_finish(result)
+        except GLib.Error:
+            return
+        if response == "accept":
+            self.run_script("setup", accept_license=True)
 
     def run_script(self, action: str, accept_license: bool = False) -> None:
         if self.busy:
@@ -531,6 +574,13 @@ class Application(Adw.Application):
 
 
 def main() -> int:
+    if os.geteuid() == 0:
+        print(
+            "Do not run VIctory xmem with sudo. Start it as your normal user; "
+            "setup will request administrator authorization when system packages are needed.",
+            file=sys.stderr,
+        )
+        return 1
     Adw.init()
     app = Application()
     return app.run(None)

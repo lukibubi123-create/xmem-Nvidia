@@ -53,37 +53,69 @@ fi
 export MESA_SHADER_CACHE_DIR=$state/mesa-cache
 export VKD3D_SHADER_CACHE_PATH=$state/vkd3d-cache
 
-# Auto-detect Proton (matches the tested Proton-CachyOS / GE-Proton setup) unless
-# USE_SYSTEM_WINE=1 is set. Users can also set PROTON=/path/to/proton in run.conf.
-PROTON_DIR=""
-if [ "${USE_SYSTEM_WINE:-0}" != 1 ]; then
-  if [ -n "${PROTON:-}" ] && [ -x "$PROTON/files/bin/wine" ]; then
-    PROTON_DIR="$PROTON"
-  else
-    for cand in \
-      /usr/share/steam/compatibilitytools.d/proton-cachyos-slr \
-      "$HOME/.local/share/Steam/compatibilitytools.d"/GE-Proton* \
-      "$HOME/.local/share/Steam/steamapps/common/Proton - Experimental" \
-      "$HOME/.local/share/Steam/steamapps/common"/Proton*; do
-      if [ -x "$cand/files/bin/wine" ]; then
-        PROTON_DIR="$cand"
-        break
-      fi
-    done
-  fi
-fi
+# Select one Wine runtime for setup, builds, diagnostics and game launches.
+# PROTON is an explicit choice: never silently replace a missing selection.
+select_wine_runtime() {
+  local cand old_lib="${WINE_LIB_DIR:-}" part
+  local -a candidates=() ld_parts=() kept_ld=()
+  PROTON_DIR=""
 
-if [ -n "$PROTON_DIR" ]; then
-  export PROTON_DIR
-  export WINE_BIN="$PROTON_DIR/files/bin/wine"
-  export WINESERVER_BIN="${PATCHED_WINESERVER:-$PROTON_DIR/files/bin/wineserver}"
-  export WINE_LIB_DIR="$PROTON_DIR/files/lib/x86_64-linux-gnu"
-  if [ -d "$WINE_LIB_DIR" ]; then
-    export LD_LIBRARY_PATH="$WINE_LIB_DIR${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+  # Remove a library path from a previous selection before recomputing it.
+  if [ -n "$old_lib" ] && [ -n "${LD_LIBRARY_PATH:-}" ]; then
+    IFS=: read -r -a ld_parts <<< "$LD_LIBRARY_PATH"
+    for part in "${ld_parts[@]}"; do
+      [ "$part" = "$old_lib" ] || kept_ld+=("$part")
+    done
+    LD_LIBRARY_PATH=$(IFS=:; echo "${kept_ld[*]}")
+    export LD_LIBRARY_PATH
   fi
-else
-  export WINE_BIN="$(command -v wine 2>/dev/null || echo wine)"
-  export WINESERVER_BIN="${PATCHED_WINESERVER:-$(command -v wineserver 2>/dev/null || echo wineserver)}"
-fi
+  WINE_LIB_DIR=""
+
+  if [ "${USE_SYSTEM_WINE:-0}" != 1 ]; then
+    if [ -n "${PROTON:-}" ]; then
+      if [ ! -x "$PROTON/files/bin/wine" ] || [ ! -x "$PROTON/files/bin/wineserver" ]; then
+        echo "Configured Proton is incomplete or unavailable: $PROTON" >&2
+        echo "Check PROTON in run.conf, or select Automatic / System Wine." >&2
+        return 1
+      fi
+      PROTON_DIR="$PROTON"
+    else
+      candidates=(
+        /usr/share/steam/compatibilitytools.d/proton-cachyos-slr
+        "$HOME"/.local/share/Steam/compatibilitytools.d/*
+        "$HOME"/.steam/steam/compatibilitytools.d/*
+        "$HOME"/.steam/root/compatibilitytools.d/*
+        "$HOME"/.var/app/com.valvesoftware.Steam/data/Steam/compatibilitytools.d/*
+        "$HOME"/.local/share/Steam/steamapps/common/Proton*
+        "$HOME"/.steam/steam/steamapps/common/Proton*
+        "$HOME"/.steam/root/steamapps/common/Proton*
+        "$HOME"/.var/app/com.valvesoftware.Steam/data/Steam/steamapps/common/Proton*
+      )
+      for cand in "${candidates[@]}"; do
+        case "${cand,,}" in *backup*) continue ;; esac
+        if [ -x "$cand/files/bin/wine" ] && [ -x "$cand/files/bin/wineserver" ]; then
+          PROTON_DIR="$cand"
+          break
+        fi
+      done
+    fi
+  fi
+
+  if [ -n "$PROTON_DIR" ]; then
+    export PROTON_DIR
+    export WINE_BIN="$PROTON_DIR/files/bin/wine"
+    export WINESERVER_BIN="${PATCHED_WINESERVER:-$PROTON_DIR/files/bin/wineserver}"
+    WINE_LIB_DIR="$PROTON_DIR/files/lib/x86_64-linux-gnu"
+    export WINE_LIB_DIR
+    if [ -d "$WINE_LIB_DIR" ]; then
+      export LD_LIBRARY_PATH="$WINE_LIB_DIR${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+    fi
+  else
+    unset PROTON_DIR
+    export WINE_BIN="$(command -v wine 2>/dev/null || echo wine)"
+    export WINESERVER_BIN="${PATCHED_WINESERVER:-$(command -v wineserver 2>/dev/null || echo wineserver)}"
+  fi
+}
+select_wine_runtime || return 1
 
 win() { printf 'Z:%s' "${1//\//\\}"; }

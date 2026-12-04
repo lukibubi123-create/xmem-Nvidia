@@ -29,16 +29,20 @@ On Debian, Debian Sid, or PikaOS:
 ```sh
 sudo apt install gettext dpkg-dev python3-gi gir1.2-gtk-4.0 gir1.2-adw-1
 bash debian/build-deb.sh
-sudo apt install ./dist/victory-xmem-gui_0.2.0_all.deb
+sudo apt install ./dist/victory-xmem-gui_0.3.0_all.deb
 ```
 
 The package supplies the application and project files; it does not bundle
 large third-party toolchains or proprietary components. The first setup still
-downloads/builds the pinned project dependencies and may require additional
-system build tools (which `setup.sh` checks and lists). It does not install a
-game dump, Steam/Proton, Vulkan drivers, or NVIDIA kernel modules. The user
+downloads/builds the pinned project dependencies. If required system build
+tools are missing, setup requests administrator authorization through
+PolicyKit (`pkexec`) and installs the distribution packages automatically on
+Debian/Ubuntu, Arch, and Fedora. It does not install a game dump, Steam/Proton,
+Vulkan drivers, or NVIDIA kernel modules. The user
 must explicitly accept Microsoft's Windows SDK/MSVC license before those
 components are fetched.
 
-No root privileges are needed to run the GUI. Project setup/build steps run as
-the logged-in user and keep their mutable files in the per-user workspace.
+Do not launch the GUI with `sudo`: it runs as the logged-in user so settings
+and project files retain the correct ownership. Only system package installation
+is elevated through PolicyKit. Project setup/build steps run as the logged-in
+user and keep their mutable files in the per-user workspace.
