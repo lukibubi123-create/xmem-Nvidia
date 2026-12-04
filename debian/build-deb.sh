@@ -25,7 +25,7 @@ project="$stage/usr/share/victory-xmem/project"
 mkdir -p "$project"
 tar -C "$root" \
   --exclude='./.git' --exclude='./.github' --exclude='./.githooks' \
-  --exclude='./debian' --exclude='./dist' --exclude='./deps' \
+  --exclude='./debian' --exclude='./dist' --exclude='./deps' --exclude='./AGENTS.md' \
   --exclude='./local' --exclude='./target' \
   -cf - . | tar -C "$project" -xf -
 printf '%s\n' "$version" > "$stage/usr/share/victory-xmem/project-version"
