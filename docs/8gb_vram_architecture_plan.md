@@ -75,11 +75,13 @@ The precise accounting formula must be derived from the existing Vulkan allocato
 ### Step E — title pool policy
 - Allow combined/write-combined title pools to use only the remaining local budget after renderer reserve and current allocations.
 - Preserve direct BAR-visible backing when admitted; otherwise use the existing RAM-backed unified-memory path.
-- Replace the fixed NVIDIA 50% policy only after the global accounting is complete and validated.
-- Keep other vendors' behavior stable.
+- On NVIDIA, raise the default total renderer reserve to at least 65% of the live process budget, while retaining the existing 50%-of-reachable-VRAM baseline as a floor.
+- Keep `VICTORY_UM_CARD_KEEP_MB` as an explicit absolute override.
+- Keep other vendors' behavior stable. The 65% ratio is provisional and must be validated against 8 GB and 12 GB workloads before being treated as final.
 
 ### Step F — opportunistic resource pressure
-- Connect reconstructable texture-copy admission/eviction and mip pressure to the same budget signal.
+- Reuse the existing DXGI process budget signal for texture-copy admission, idle-copy eviction, texture-block reclamation and mip pressure.
+- Source audit confirms these paths already query the same host adapter budget/usage; no duplicate global byte counter is added.
 - Evict only resources whose contents can safely be recreated.
 - Keep fence and GPU lifetime rules intact.
 
@@ -113,8 +115,8 @@ The precise accounting formula must be derived from the existing Vulkan allocato
 - [x] Step B: atomic reservation primitive (implemented; tests added, execution pending).
 - [x] Step C: live budget inputs (NVIDIA title-pool admission now uses the in-process DXGI budget/usage; tests added, execution pending).
 - [x] Step D: renderer resource accounting (shared process-wide adapter usage; no duplicate per-resource ledger).
-- [ ] Step E: title pool policy.
-- [ ] Step F: opportunistic resource pressure.
+- [x] Step E: title pool policy (live budget plus adaptive NVIDIA renderer reserve; 65% is provisional).
+- [x] Step F: opportunistic resource pressure (existing texture admission/eviction and mip policies already consume the same DXGI budget signal).
 - [ ] Step G: validation and tuning.
 
 ### Implementation note — atomic reservation
@@ -138,3 +140,11 @@ The calculation is covered by unit tests for available headroom, renderer usage 
 ### Implementation note — renderer accounting decision
 
 Source audit confirmed that host D3D12 resources are allocated through the host device on the same adapter queried by DXGI. The query's process-wide `CurrentUsage` is therefore the right shared signal for committed host resources, render targets, depth/UAV images, twins and buffers. Manually summing `HOST_TEXTURES`, `MADE`, `ALIVE`, BVH and title-pool counters into that value would double-count overlapping categories. Those counters remain for category diagnostics and cache decisions only.
+
+### Implementation note — adaptive NVIDIA reserve
+
+The initial NVIDIA profile keeps at least 65% of the live process budget for renderer resources, or the existing 50%-of-reachable-VRAM reserve if that is larger. The remaining share is the title-pool ceiling, further reduced when the renderer already uses more than its reserve. This is a conservative starting point derived directionally from the README's 12 GB measurements; it is not claimed to be optimal. `VICTORY_UM_CARD_KEEP_MB` remains an explicit absolute override. Unit tests cover the 8/12 GB scaling, the baseline floor and override behavior. Test execution is pending.
+
+### Implementation note — opportunistic pressure paths
+
+The existing texture `room()` admission, `let_go_idle()` eviction planning, pool block reclamation and `over_cap()` mip reduction already use the host adapter's DXGI budget/usage. They remain class-specific pressure mechanisms under the same process-wide budget signal; the new title-pool governor does not duplicate their counters or replace their fence-safe lifetime rules.
