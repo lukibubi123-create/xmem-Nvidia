@@ -1,0 +1,117 @@
+# 8 GB VRAM Architecture Plan
+
+Status: implementation in progress  
+Branch: `feature/8gb-vram-budget-governor`  
+Target: make the unified-memory/ReBAR path robust on 8 GB NVIDIA cards without sacrificing render-critical allocations or introducing avoidable PCIe copies.
+
+## 1. Problem statement
+
+The current allocation policy has multiple partially independent accounting domains:
+
+- Unified-memory title pools may prefer BAR-visible local VRAM for combined/write-combined allocations.
+- Render-side host resources (including render targets, depth/UAV resources, twins and committed fallback allocations) are created through separate paths.
+- The texture `room()` admission check only governs a subset of descriptor-indexed texture copies.
+- NVIDIA currently keeps a fixed fraction of reachable local memory for host resources in `um.rs`; this does not react to the live Vulkan/DXGI budget.
+- The `LIVE_VRAM` check and increment are not one atomic reservation, so concurrent allocations can race past the cap.
+
+The observed 8 GB issue is consistent with VRAM pressure, but the design must not assume every freeze is proven to be caused by one allocator. The aim here is a sound 8 GB allocation architecture, not a one-off game-specific workaround.
+
+## 2. Constraints and invariants
+
+1. Preserve unified-memory semantics: title pools remain directly backed by either BAR-visible VRAM or system RAM. Do not introduce staging copies as a default fallback.
+2. Keep render-critical host allocations viable. Title pools must not consume the headroom needed for swapchain, render targets, depth/UAV resources and other essential renderer allocations.
+3. Treat Vulkan heap budget/usage as dynamic driver-provided guidance, not as physical capacity or a guaranteed reservation.
+4. Avoid double-counting. `LIVE_VRAM` is an internal subset of process allocations; when combining it with external process usage, count each byte exactly once.
+5. Every reservation must be concurrency-safe and rolled back on allocation failure.
+6. Existing non-NVIDIA behavior and current defaults must remain unchanged unless source inspection demonstrates a shared safe implementation.
+7. Do not demote/migrate a live pool unless its views, GPU use, fences and address mappings make the transition safe.
+8. Keep diagnostic scripts (including `doctor.sh`) untouched.
+9. No speculative performance optimizations or broad RAM fallback policy. RAM-backed title pools are the existing unified-memory fallback, not an intermediate copy path.
+
+## 3. Intended architecture
+
+Introduce a shared local-VRAM budget/reservation authority used by the allocation classes that compete for the same physical heap.
+
+Priority order:
+
+1. **Essential renderer resources** — swapchain and render-critical resources must be able to claim reserved headroom.
+2. **Title combined pools** — BAR-visible title memory gets the remaining budget; allocations fall back to ordinary system-RAM backing when no safe local capacity remains.
+3. **Opportunistic/reconstructable copies** — texture copies and similar caches are admitted only when global headroom allows and can be evicted before essential resources are affected.
+
+The authority should combine:
+- live device-local heap budget and usage where available;
+- a conservative safety margin / renderer reserve;
+- internal reservations for allocations made through this code;
+- allocation class and release/rollback behavior.
+
+The precise accounting formula must be derived from the existing Vulkan allocator and resource lifetimes before coding. It must not blindly subtract both driver usage and internal counters if driver usage already includes those allocations.
+
+## 4. Implementation sequence
+
+### Step A — plan and source audit
+- Record the architecture and invariants in this document.
+- Re-check the current allocator, Vulkan heap-budget query, resource creation paths and release paths on this branch.
+- Map each relevant allocation class to the proposed governor and identify any allocations that cannot yet be tracked safely.
+
+### Step B — safe reservation primitive
+- Replace the check-then-increment VRAM accounting with an atomic reservation operation (CAS loop or equivalent).
+- Ensure allocation failure and early returns release the reservation exactly once.
+- Keep existing policy limits initially; do not combine this correctness change with a policy retune.
+- Add focused tests for concurrent reservations, limit boundaries and rollback.
+
+### Step C — live budget inputs
+- Identify the authoritative Vulkan heap and query its budget/usage through the existing device/allocator context.
+- Define a conservative effective capacity without double-counting internal allocations.
+- Handle missing/unsupported budget extensions with the existing conservative fallback.
+- Avoid querying a different Vulkan device or a standalone diagnostic process.
+
+### Step D — renderer resource accounting
+- Inventory host allocations, including texture pool blocks, committed fallback resources, render targets, depth/UAV images, twins and relevant buffers.
+- Add reservations and releases at lifetime boundaries, prioritizing essential renderer resources.
+- Ensure all error paths and destruction paths balance the accounting.
+- Do not gate allocations solely at `room()`; the policy must cover every competing allocation path in scope.
+
+### Step E — title pool policy
+- Allow combined/write-combined title pools to use only the remaining local budget after renderer reserve and current allocations.
+- Preserve direct BAR-visible backing when admitted; otherwise use the existing RAM-backed unified-memory path.
+- Replace the fixed NVIDIA 50% policy only after the global accounting is complete and validated.
+- Keep other vendors' behavior stable.
+
+### Step F — opportunistic resource pressure
+- Connect reconstructable texture-copy admission/eviction and mip pressure to the same budget signal.
+- Evict only resources whose contents can safely be recreated.
+- Keep fence and GPU lifetime rules intact.
+
+### Step G — validation and tuning
+- Run formatting, unit tests and the project's available build/check targets where the environment permits.
+- Review reservation balance and allocation paths statically.
+- Document what was and was not tested.
+- Tune 8 GB defaults only from measured behavior; do not treat 12 GB README measurements as direct 8 GB targets.
+
+## 5. Initial measurable outcomes
+
+- No concurrent over-reservation beyond the configured local-memory limit.
+- No reservation leaks on failed allocations or resource destruction.
+- Renderer-critical allocations retain explicit headroom.
+- Combined title pools can fall back to RAM without an extra staging/copy layer.
+- Texture-copy admission responds to global pressure rather than only its own narrow pool.
+- Existing non-NVIDIA behavior remains unchanged.
+
+## 6. Risks and open questions
+
+- Vulkan heap budget is a driver/OS estimate and may change asynchronously.
+- Some Vulkan allocations may be made by external libraries or paths not owned by this project; they may appear in driver usage but cannot be individually classified.
+- The correct renderer reserve must be based on actual allocation classes and observed peaks, not a guessed fixed number.
+- Pool promotion/demotion is intentionally out of initial scope until mapping, aliasing, GPU synchronization and address stability are proven safe.
+- A global governor can expose lifetime/accounting bugs; every reserve/release pair needs explicit ownership.
+
+## 7. Progress log
+
+- [x] Created this implementation branch from `main`.
+- [ ] Step A: source audit on the implementation branch.
+- [ ] Step B: atomic reservation primitive.
+- [ ] Step C: live budget inputs.
+- [ ] Step D: renderer resource accounting.
+- [ ] Step E: title pool policy.
+- [ ] Step F: opportunistic resource pressure.
+- [ ] Step G: validation and tuning.
