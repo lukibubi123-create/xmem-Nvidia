@@ -18,6 +18,18 @@ install -Dm644 "$root/gui/io.github.lukibubi123-create.xmem-nvidia.desktop" "$st
 install -Dm644 "$root/gui/io.github.lukibubi123-create.xmem-nvidia.svg" "$stage/usr/share/icons/hicolor/scalable/apps/io.github.lukibubi123-create.xmem-nvidia.svg"
 install -Dm644 "$root/gui/io.github.lukibubi123-create.xmem-nvidia.metainfo.xml" "$stage/usr/share/metainfo/io.github.lukibubi123-create.xmem-nvidia.metainfo.xml"
 
+# Ship the complete project source tree. The GUI makes a writable per-user
+# working copy on first launch; build products and downloaded dependencies
+# therefore never need to live in /usr/share.
+project="$stage/usr/share/victory-xmem/project"
+mkdir -p "$project"
+tar -C "$root" \
+  --exclude='./.git' --exclude='./.github' --exclude='./.githooks' \
+  --exclude='./debian' --exclude='./dist' --exclude='./deps' \
+  --exclude='./local' --exclude='./target' \
+  -cf - . | tar -C "$project" -xf -
+printf '%s\n' "$version" > "$stage/usr/share/victory-xmem/project-version"
+
 for catalog in "$root"/gui/po/*.po; do
   lang=$(basename "$catalog" .po)
   mkdir -p "$stage/usr/share/victory-xmem/locale/$lang/LC_MESSAGES"
