@@ -108,10 +108,14 @@ The precise accounting formula must be derived from the existing Vulkan allocato
 ## 7. Progress log
 
 - [x] Created this implementation branch from `main`.
-- [ ] Step A: source audit on the implementation branch.
-- [ ] Step B: atomic reservation primitive.
+- [x] Step A: source audit on the implementation branch.
+- [x] Step B: atomic reservation primitive (implemented; tests added, execution pending).
 - [ ] Step C: live budget inputs.
 - [ ] Step D: renderer resource accounting.
 - [ ] Step E: title pool policy.
 - [ ] Step F: opportunistic resource pressure.
 - [ ] Step G: validation and tuning.
+
+### Implementation note — atomic reservation
+
+The first runtime change uses a compare-exchange reservation on `LIVE_VRAM` before calling Vulkan. Failed Vulkan allocations roll the reservation back; pool destruction and deferred destruction release it through the same checked helper. The existing per-vendor capacity policy is unchanged. Unit tests cover boundaries, release/rollback arithmetic and concurrent callers. Test execution is pending.
