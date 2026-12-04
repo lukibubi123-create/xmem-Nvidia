@@ -215,3 +215,17 @@ Run #13 (commit `010fb1b`) confirms all four isolated descriptor tests pass on t
 The same run's main-baseline job still fails the old raw-alignment and queue assertions and also exits with `0xc0000005`; therefore it cannot establish that the remaining access violation is unique to the feature branch. Its source revision is main commit `5fe75d2`, and the toolchain is pinned to Rust 1.98.1.
 
 Commit `b032457` extends the feature-branch CI's isolated-test stage to run `descriptor::tests::views_at_new_addresses_add_no_entries` and `descriptor::tests::views_die_with_their_resource` separately before the full suite. This should distinguish a crash inside one of those tests from a failure caused by accumulated global descriptor/record state or test-process teardown. No runtime fix is made based only on the current log. The VRAM governor remains unvalidated until its focused tests and the complete suite pass; RTX 3070 hardware validation is still outstanding.
+
+
+### Validation follow-up — run #15 isolated crash and guarded record invalidation
+
+Run #15 (feature commit `b032457`) gives a more precise result than the previous full-suite logs:
+
+- All six isolated tests before the crash were executed independently.
+- The four host descriptor tests and `descriptor::tests::views_at_new_addresses_add_no_entries` passed.
+- `descriptor::tests::views_die_with_their_resource` itself exits with `STATUS_ACCESS_VIOLATION (0xc0000005)` even when run alone. This is now the reproducible crash site.
+- In the subsequent full suite, the queue and raw-element assertions also fail again despite passing in isolated processes. This indicates order/global-state dependence; the prior assumption that their corrections fully resolved the suite was premature.
+
+Source inspection found that `descriptor::forget()` calls `records::forgotten()`, and the latter unconditionally called `canon()`. That can initialize the global GPU-backed canonical record heap during a resource-release path even if the record system was never initialized. The test only creates and invalidates a descriptor view; it should not need to initialize that subsystem.
+
+Commit `51c197f` changes `records::forgotten()` to check the already-published `READY` pointer and return if the canonical record system has not been initialized. If initialized, it uses the process-lifetime `Canon` already published there. This is a targeted lifecycle guard, not yet a confirmed fix: the next Windows CI run must show the isolated test passing and then exercise the complete suite. No claim is made that the remaining order-dependent assertions are resolved.
