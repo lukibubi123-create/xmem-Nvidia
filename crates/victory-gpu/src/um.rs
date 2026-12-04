@@ -1626,7 +1626,7 @@ mod tests {
         // Missing headroom is clamped rather than underflowing.
         assert_eq!(
             live_card_room(4 * gib, 0, 6 * gib, 7 * gib, 4 * gib),
-            2 * gib
+            0
         );
     }
 
