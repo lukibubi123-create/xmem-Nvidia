@@ -262,13 +262,13 @@ class MainWindow(Adw.ApplicationWindow):
         grid = Gtk.Grid(column_spacing=12, row_spacing=12)
         page.append(grid)
         self.play_button = self.action_button(_("Start game"), "media-playback-start-symbolic",
-                                              lambda: self.run_script("play"))
+                                              lambda *_: self.run_script("play"))
         self.shaders_button = self.action_button(_("Prepare shaders"), "applications-graphics-symbolic",
-                                                 lambda: self.run_script("shaders"))
+                                                 lambda *_: self.run_script("shaders"))
         self.warm_button = self.action_button(_("Warm pipelines"), "weather-clear-symbolic",
-                                              lambda: self.run_script("warm"))
+                                              lambda *_: self.run_script("warm"))
         self.doctor_button = self.action_button(_("System diagnostics"), "utilities-system-monitor-symbolic",
-                                                lambda: self.run_script("doctor"))
+                                                lambda *_: self.run_script("doctor"))
         grid.attach(self.play_button, 0, 0, 1, 1)
         grid.attach(self.shaders_button, 1, 0, 1, 1)
         grid.attach(self.warm_button, 0, 1, 1, 1)
