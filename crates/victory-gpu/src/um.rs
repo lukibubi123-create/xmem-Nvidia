@@ -1716,3 +1716,4 @@ mod tests {
         assert_eq!(accepted.load(Ordering::Relaxed), 4);
         assert_eq!(used.load(Ordering::Acquire), 4);
     }
+}
