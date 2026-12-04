@@ -18,7 +18,7 @@ tar -C "$root" \
   --exclude='./debian' --exclude='./dist' --exclude='./deps' --exclude='./AGENTS.md' \
   --exclude='./local' --exclude='./target' \
   -cf - . | tar -C "$project" -xf -
-printf '%s\\n' "$version" > "$stage/usr/share/victory-xmem/project-version"
+printf '%s\n' "$version" > "$stage/usr/share/victory-xmem/project-version"
 
 mkdir -p "$stage/DEBIAN"
 cat > "$stage/DEBIAN/control" <<EOF
