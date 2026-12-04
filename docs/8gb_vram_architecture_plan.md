@@ -229,3 +229,11 @@ Run #15 (feature commit `b032457`) gives a more precise result than the previous
 Source inspection found that `descriptor::forget()` calls `records::forgotten()`, and the latter unconditionally called `canon()`. That can initialize the global GPU-backed canonical record heap during a resource-release path even if the record system was never initialized. The test only creates and invalidates a descriptor view; it should not need to initialize that subsystem.
 
 Commit `51c197f` changes `records::forgotten()` to check the already-published `READY` pointer and return if the canonical record system has not been initialized. If initialized, it uses the process-lifetime `Canon` already published there. This is a targeted lifecycle guard, not yet a confirmed fix: the next Windows CI run must show the isolated test passing and then exercise the complete suite. No claim is made that the remaining order-dependent assertions are resolved.
+
+### Validation follow-up — run #18 and earlier table initialization
+
+Run #18 (commit `7908811`) confirms the previous `records::forgotten()` guard was insufficient: `descriptor::tests::views_die_with_their_resource` still exits with `STATUS_ACCESS_VIOLATION (0xc0000005)` when run alone. The four isolated host descriptor tests and `views_at_new_addresses_add_no_entries` pass.
+
+A second initialization path was then identified. `descriptor::forget()` calls `records::entry_made(i, None)` before `records::forgotten()`. `entry_made()` calls `row()`, and `row()` previously called the lazy `table()` accessor. That accessor constructs the GPU-backed record table on first use. Thus the crash can occur during the test's initial `create_srv()`, before the guarded `forgotten()` callback is reached.
+
+Commit `ec97717` moves the table `OnceLock` to module scope and adds `table_if_initialized()`. Descriptor row updates now use only an already-initialized table; canonical record-system setup remains the only path that initializes it. This preserves updates after initialization while preventing early descriptor events from allocating GPU resources. The change is source-reviewed but not yet CI-confirmed. The next run must first verify the isolated resource-release test, then the full serial suite and the focused governor tests.
