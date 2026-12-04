@@ -383,12 +383,14 @@ step_victory() {
 }
 
 step_fsr4() {
-  local bridge=${PROTON:+$PROTON/files/lib/wine/x86_64-windows/amdxc64.dll}
+  # Use the same runtime selected by env.sh (including compatibilitytools.d).
+  local bridge=${PROTON_DIR:+$PROTON_DIR/files/lib/wine/x86_64-windows/amdxc64.dll}
   local proton
-  for proton in "$HOME/.local/share/Steam/steamapps/common/Proton - Experimental" "$HOME"/.local/share/Steam/steamapps/common/Proton*; do
-    if [ -n "$bridge" ]; then break; fi
-    if [ -f "$proton/files/lib/wine/x86_64-windows/amdxc64.dll" ]; then bridge=$proton/files/lib/wine/x86_64-windows/amdxc64.dll; fi
-  done
+  if [ -z "$PROTON_DIR" ] && [ "${USE_SYSTEM_WINE:-0}" != 1 ]; then
+    for proton in "$HOME/.local/share/Steam/steamapps/common/Proton - Experimental" "$HOME"/.local/share/Steam/steamapps/common/Proton*; do
+      if [ -f "$proton/files/lib/wine/x86_64-windows/amdxc64.dll" ]; then bridge=$proton/files/lib/wine/x86_64-windows/amdxc64.dll; break; fi
+    done
+  fi
   if [ ! -f "$bridge" ]; then echo "amdxc64.dll comes from proton: point at one with PROTON=/path/to/proton"; exit 1; fi
   fetch "${FSR4[@]}" "$deps/fsr4/amd_fidelityfx_upscaler_dx12.dll"
   if ! echo "${FSR4_DRIVER[1]}  $deps/fsr4/system32/amdxcffx64.dll" | sha256sum -c --status 2>/dev/null; then
