@@ -117,30 +117,12 @@ This is the durable handoff for future agent sessions. Read it before investigat
 - No target-machine runtime validation is claimed. Wave64 correctness/performance, fence behavior under real D3D12 queues, texture upload correctness, and 8 GB memory pressure still need testing on PikaOS with driver 620.
 
 
-## Debian full-project package — 2026-12-04
+## Historical package state before GUI extraction
 
-- PR #13: https://github.com/lukibubi123-create/xmem-Nvidia/pull/13, branch
-  `feature/bundled-debian-project`, merged 2026-12-04 via
-  `c3ef1850f76c930f31cabb59cd3c86761b165983`.
-- Debian package version is 0.2.0; the existing binary package name
-  `victory-xmem-gui` is retained for in-place upgrades.
-- The package stages the complete repository source/runtime tree under
-  `/usr/share/victory-xmem/project`, excluding Git metadata, Actions,
-  Debian packaging, build outputs, and the private agent handoff file.
-- The GUI creates a writable managed copy at
-  `$XDG_DATA_HOME/victory-xmem/project` (default
-  `~/.local/share/victory-xmem/project`). Package-version changes refresh
-  shipped source files while preserving `run.conf`, `deps/`, `local/`,
-  and `target/`. Existing valid manually selected project paths remain in use.
-- Project files are bundled; game dumps, Steam/Proton, NVIDIA drivers, and
-  third-party toolchains are not. `setup.sh` continues to fetch pinned
-  dependencies and request explicit Microsoft SDK/MSVC license acceptance.
-- Package CI now builds/installs the .deb, launches the GUI under Xvfb, and
-  checks that the writable workspace contains the scripts and Rust sources.
-  PR workflow run `47353879213` completed successfully; subsequent main push
-  workflow `47366717351` also completed successfully. Hosted GTK smoke tests
-  passed; no PikaOS runtime test is yet claimed.
-
+- PR #13 originally bundled the complete project tree under `/usr/share/victory-xmem/project` and retained the old binary package name `victory-xmem-gui` for in-place upgrades. This was superseded by PR #17, which extracted the GUI and renamed the project package to `victory-xmem-project`.
+- The standalone launcher manages its writable workspace under `~/.local/share/victory-xmem/project`; see the launcher repository for current behavior. Preserve `run.conf`, `deps/`, `local/`, and `target/` when refreshing shipped project files.
+- Project files are bundled; game dumps, Steam/Proton, NVIDIA drivers, and third-party toolchains are not. `setup.sh` continues to fetch pinned dependencies and request explicit Microsoft SDK/MSVC license acceptance.
+- The earlier PR #13 package workflow performed a GTK/Xvfb smoke test. That historical validation does not describe the current project-only package workflow and does not establish PikaOS runtime behavior.
 
 ## Post-package GPU follow-up — 2026-12-04
 
