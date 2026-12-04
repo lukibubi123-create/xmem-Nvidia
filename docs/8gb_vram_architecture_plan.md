@@ -118,7 +118,7 @@ The precise accounting formula must be derived from the existing Vulkan allocato
 - [x] Step E: title pool policy (live budget plus adaptive NVIDIA renderer reserve; 65% is provisional).
 - [x] Step F: opportunistic resource pressure (existing texture admission/eviction and mip policies already consume the same DXGI budget signal).
 - [ ] Step G: validation and tuning.
-- [x] Added a dedicated Windows CI workflow for `cargo test -p victory-gpu --lib`; first run is in progress.
+- [x] Added a dedicated Windows CI workflow for `cargo test -p victory-gpu --lib`; first run failed during test execution, serial diagnostic rerun configured.
 
 ### Implementation note — atomic reservation
 
@@ -155,7 +155,7 @@ The existing texture `room()` admission, `let_go_idle()` eviction planning, pool
 
 A dedicated Windows workflow was added at `.github/workflows/victory-gpu.yml`. It runs `cargo test -p victory-gpu --lib`, which includes the Windows-gated tests in `um.rs` that were not covered by the existing HLE/shader test job.
 
-The first run (GitHub Actions run #1, commit `7ffa36a`) successfully checked out the branch, installed stable Rust and completed the Cargo cache step. At the time of this note, the test command itself is still running; no pass/fail result is claimed yet.
+The first run (GitHub Actions run #1, commit `7ffa36a`) compiled `victory-gpu` and started 336 tests. Five tests were reported failed in `descriptor::host` and `descriptor::noneutral`; the test process then terminated with Windows `STATUS_ACCESS_VIOLATION` (`0xc0000005`) before emitting the normal test summary. The captured log excerpt does not contain the individual assertion/panic details, so the root cause is not yet established.
 
 A static follow-up review checked the admission formula and lifetime paths:
 - `CurrentUsage - LIVE_VRAM` estimates the renderer's current share before applying the renderer reserve.
@@ -165,3 +165,12 @@ A static follow-up review checked the admission formula and lifetime paths:
 - A shrinking driver budget blocks further title-pool admissions but does not relocate or invalidate existing pools.
 
 This is a source review only, not a runtime validation. Remaining validation includes the dedicated test result, the broader project build/check, and measured 8 GB behavior on the target RTX 3070.
+
+
+### Validation follow-up — serial diagnostic rerun
+
+The workflow was updated in commit `6a57768` to run the test binary serially with captured output and full Rust backtraces:
+
+`cargo test -p victory-gpu --lib -- --test-threads=1 --nocapture`
+
+This isolates failures that depend on test parallelism/shared global state and should preserve panic/assertion output. No runtime source was changed in this diagnostic step. The new CI run is triggered by the workflow commit; its result is pending. Do not interpret the first run's five reported failures as proven regressions in the VRAM governor until the serial run provides more detail.
