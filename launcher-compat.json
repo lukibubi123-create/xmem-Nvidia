@@ -3,11 +3,11 @@
   "required_features": [
     "game_launch",
     "shader_processing",
-    "pipeline_warmup"
+    "pipeline_warmup",
+    "project_setup"
   ],
   "recommended_features": [
     "system_diagnostics",
-    "project_setup",
     "diagnostics_build"
   ]
 }
