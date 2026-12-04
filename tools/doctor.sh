@@ -10,6 +10,7 @@ brief=0
 for a in "$@"; do
   case "$a" in --brief) brief=1;; *=*) export "$a";; esac
 done
+select_wine_runtime || { say FAIL "Wine/Proton runtime" "configured runtime could not be selected"; exit 1; }
 fails=0
 say() { # level, what, why
   [ "$1" = FAIL ] && fails=$((fails + 1))
