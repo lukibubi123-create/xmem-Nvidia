@@ -133,18 +133,26 @@ def update_run_conf(path: Path, values: dict[str, str]) -> None:
 
 
 def discover_proton_versions() -> list[tuple[str, str]]:
-    """Mirror env.sh's Proton search locations and keep only usable installs."""
+    """Find custom Proton builds in common Steam roots, excluding backup copies."""
     home = Path.home()
+    steam_roots = [
+        home / ".local/share/Steam",
+        home / ".steam/steam",
+        home / ".steam/root",
+        home / ".var/app/com.valvesoftware.Steam/data/Steam",
+    ]
     candidates: list[Path] = [
         Path("/usr/share/steam/compatibilitytools.d/proton-cachyos-slr"),
     ]
-    candidates.extend(sorted((home / ".local/share/Steam/compatibilitytools.d").glob("GE-Proton*")))
-    candidates.append(home / ".local/share/Steam/steamapps/common/Proton - Experimental")
-    candidates.extend(sorted((home / ".local/share/Steam/steamapps/common").glob("Proton*")))
+    for root in steam_roots:
+        candidates.extend(sorted((root / "compatibilitytools.d").glob("*")))
+        candidates.extend(sorted((root / "steamapps/common").glob("Proton*")))
 
     found: list[tuple[str, str]] = []
     seen: set[str] = set()
     for path in candidates:
+        if "backup" in path.name.lower():
+            continue
         try:
             resolved = str(path.resolve(strict=True))
         except OSError:
