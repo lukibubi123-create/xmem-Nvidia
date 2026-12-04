@@ -156,9 +156,8 @@ This is the durable handoff for future agent sessions. Read it before investigat
   A new unit test covers fullest-block selection, draining blocks, and leaving
   pieces. README replay notes say no consistent gain was measured, so it
   remains opt-in.
-- PR #14 touched `env.sh`, `crates/victory-gpu/src/pool.rs`,
-  `nvidia/README.md`, and the related documentation/code path (verify exact
-  changed filenames in GitHub before editing this area).
+- PR #14 touched exactly `crates/victory-gpu/src/host.rs`,
+  `crates/victory-gpu/src/pool.rs`, `env.sh`, and `nvidia/README.md`.
 - PR #14 PR checks all passed: NVIDIA Vulkan layer build, Desktop GUI package,
   Rust victory-hle/victory-shader tests at head
   `5144b0025908975052c4b848060a648f932464c4`.
