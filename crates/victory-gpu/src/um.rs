@@ -755,7 +755,7 @@ fn load() -> Option<Um> {
     }
     tracing::info!(
         ram,
-        vram = ?vram.map(|(kind, _)| kind),
+        vram = ?vram.map(|(kind, _, _)| kind),
         card_mb_for_title = vram.map_or(0, |(_, room, _)| room >> 20),
         "unified memory: title graphics memory is the card driver's own, shown to the title where it asks"
     );
