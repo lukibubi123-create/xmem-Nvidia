@@ -17,8 +17,6 @@ victory-xmem-project (0.2.0-1) unstable; urgency=medium
 
 victory-xmem-project (0.1.0-1) unstable; urgency=medium
 
-  * Initial GTK4/libadwaita desktop front-end.
-  * English default with German translation.
-  * Launch existing project scripts and inspect task output.
+  * Initial standalone source and runtime-script package.
 
  -- VIctory xmem project <noreply@example.invalid>  Thu, 03 Dec 2026 12:00:00 +0000
