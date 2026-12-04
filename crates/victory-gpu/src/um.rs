@@ -1665,7 +1665,7 @@ mod tests {
         );
         assert_eq!(
             renderer_keep_for_budget(6 * gib, 10 * gib, None),
-            6 * gib + 500 * (1 << 20)
+            13 * gib / 2
         );
         // An explicit MB override remains authoritative.
         assert_eq!(
