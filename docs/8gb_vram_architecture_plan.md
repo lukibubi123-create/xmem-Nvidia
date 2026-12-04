@@ -110,7 +110,7 @@ The precise accounting formula must be derived from the existing Vulkan allocato
 - [x] Created this implementation branch from `main`.
 - [x] Step A: source audit on the implementation branch.
 - [x] Step B: atomic reservation primitive (implemented; tests added, execution pending).
-- [ ] Step C: live budget inputs.
+- [x] Step C: live budget inputs (NVIDIA title-pool admission now uses the in-process DXGI budget/usage; tests added, execution pending).
 - [ ] Step D: renderer resource accounting.
 - [ ] Step E: title pool policy.
 - [ ] Step F: opportunistic resource pressure.
@@ -119,3 +119,13 @@ The precise accounting formula must be derived from the existing Vulkan allocato
 ### Implementation note — atomic reservation
 
 The first runtime change uses a compare-exchange reservation on `LIVE_VRAM` before calling Vulkan. Failed Vulkan allocations roll the reservation back; pool destruction and deferred destruction release it through the same checked helper. The existing per-vendor capacity policy is unchanged. Unit tests cover boundaries, release/rollback arithmetic and concurrent callers. Test execution is pending.
+
+### Implementation note — live budget input
+
+For NVIDIA, combined title-pool admission now samples the host adapter's DXGI local-memory budget and process usage. The effective total title-pool ceiling is bounded by the existing static policy and by:
+
+`live title bytes + max(0, budget - process usage - remaining renderer-target reserve)`.
+
+This form deliberately avoids counting `LIVE_VRAM` twice: existing title-pool bytes are already part of process usage, and are added back only to express the remaining headroom as a total pool ceiling. If the DXGI query is unavailable or reports no budget, the existing conservative ceiling remains the fallback. Other vendors retain their previous policy.
+
+The calculation is covered by unit tests for full budget, exhausted budget, budget shrink and underflow-safe clamping. Test execution is pending.
