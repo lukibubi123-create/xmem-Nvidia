@@ -278,3 +278,20 @@ The correct repair should preserve the original unit-test purpose rather than si
 - If the full `create_srv()` path itself must be covered, use a genuinely valid test `Resource` with its complete Windows layout and lifetime; do not fabricate a `This` pointer.
 
 No runtime behavior was changed in this investigation. The two record-table initialization guards remain unvalidated by this test until the fixture/path is corrected and the focused Windows test passes.
+
+
+### Follow-up — Xbox address-space hypothesis checked against the actual API types
+
+The possibility that `0x7777_0000` is an Xbox-specific guest virtual address was checked against the descriptor/resource interfaces, not inferred from the numeric value alone.
+
+Source findings on this branch:
+
+- `object::This` is explicitly `*const Object`, the project's COM-compatible host object pointer type.
+- `descriptor::create_srv()` accepts its resource argument as `This` and stores that pointer value in `View::Shader`. It is not declared as a guest GPU virtual address or a generic title-memory address.
+- Real resources are created as `Box<Resource>` in `resource::hand_out_resource()`, whose embedded `Object` is initialized with the resource vtable, then handed to the title through `object::hand_out(..., out)`. The title therefore receives a host-side COM-compatible resource object pointer for this API argument.
+- Separately, descriptor heaps and placed-memory views can refer to title-owned memory addresses. The source models those as integer addresses (for example the address fields in `Placement` and `View::Placed`), not as `This` resource-object pointers. This is the important distinction between guest/title memory and the resource parameter to `create_srv()`.
+- On Windows, `records::kind()` calls `resource::buffer_bytes()` for a non-null shader-resource pointer; `buffer_bytes()` casts it to `Resource*` and dereferences it. That matches the declared `This` contract and explains why the fabricated test value faults.
+
+Conclusion: the source gives no support for interpreting this particular `create_srv(resource: This)` argument as an Xbox guest address. The exact value `0x7777_0000` may coincidentally lie in some Xbox title's virtual address range, but even if it did, that would not make it a valid argument of this host COM interface. No evidence found so far identifies the value as a reserved Xbox range or as a real title resource address. The test is using it as an opaque identity to exercise invalidation/reuse; its Windows fixture violates the API's host-object contract.
+
+This does **not** establish that the wider emulator never translates or handles Xbox guest addresses. It establishes the narrower point needed here: the resource parameter passed to this implementation's `create_srv()` is a host `Resource` object pointer. Keep the fixture fix at the test boundary; do not reinterpret real title addresses or change runtime address handling on the basis of this sentinel.
