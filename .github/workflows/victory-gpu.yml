@@ -13,7 +13,7 @@ permissions:
 
 jobs:
   victory-gpu:
-    name: cargo test -p victory-gpu
+    name: cargo test -p victory-gpu (serial)
     runs-on: windows-latest
     steps:
       - name: Check out repository
@@ -25,5 +25,7 @@ jobs:
       - name: Cache Cargo dependencies and build output
         uses: Swatinem/rust-cache@v2
 
-      - name: Run victory-gpu unit tests
-        run: cargo test -p victory-gpu --lib
+      - name: Run victory-gpu unit tests serially
+        env:
+          RUST_BACKTRACE: full
+        run: cargo test -p victory-gpu --lib -- --test-threads=1 --nocapture
