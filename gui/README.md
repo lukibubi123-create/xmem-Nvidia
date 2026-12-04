@@ -29,7 +29,7 @@ On Debian, Debian Sid, or PikaOS:
 ```sh
 sudo apt install gettext dpkg-dev python3-gi gir1.2-gtk-4.0 gir1.2-adw-1
 bash debian/build-deb.sh
-sudo apt install ./dist/victory-xmem-gui_0.2.0_all.deb
+sudo apt install ./dist/victory-xmem-gui_0.3.0_all.deb
 ```
 
 The package supplies the application and project files; it does not bundle
