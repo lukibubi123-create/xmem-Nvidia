@@ -26,7 +26,7 @@ env -u PROTON HOME="$home" bash -c '
   [[ "$PROTON_DIR" == "$2" ]]
   [[ "$WINE_BIN" == "$2/files/bin/wine" ]]
   [[ "$WINESERVER_BIN" == "$2/files/bin/wineserver" ]]
-' _ "$repo" "$cachy"
+' _ "$repo" "$ge"
 
 # An explicit selection must override auto-detection, including after CLI-style
 # settings are applied and select_wine_runtime is called again.
