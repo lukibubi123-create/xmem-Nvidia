@@ -1,10 +1,9 @@
-name: Desktop GUI package
+name: Project source package
 
 on:
   push:
-    branches: [main, feature/gtk-desktop-app]
+    branches: [main, chore/separate-gui-into-launcher]
     paths:
-      - "gui/**"
       - "debian/**"
       - "setup.sh"
       - "run.sh"
@@ -26,7 +25,6 @@ on:
       - ".github/workflows/gui-package.yml"
   pull_request:
     paths:
-      - "gui/**"
       - "debian/**"
       - "setup.sh"
       - "run.sh"
@@ -56,40 +54,18 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
-      - name: Install packaging, GTK and smoke-test dependencies
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y gettext dpkg-dev python3-gi gir1.2-gtk-4.0 gir1.2-adw-1 xvfb dbus-x11
+      - name: Install packaging tools
+        run: sudo apt-get update && sudo apt-get install -y dpkg-dev
       - name: Check shell script syntax
-        run: bash -n setup.sh env.sh run.sh build.sh tools/play-wine.sh tools/doctor.sh tests/proton-runtime.sh
+        run: bash -n setup.sh env.sh run.sh build.sh tools/play-wine.sh tools/doctor.sh tests/proton-runtime.sh debian/build-deb.sh
       - name: Test Proton runtime selection
         run: bash tests/proton-runtime.sh
-      - name: Build Debian package
+      - name: Build Debian project package
         run: bash debian/build-deb.sh
       - name: Inspect package
         run: |
-          dpkg-deb --info dist/victory-xmem-gui_0.3.0_all.deb
-          dpkg-deb --contents dist/victory-xmem-gui_0.3.0_all.deb
-      - name: Install package and smoke-test GTK startup
-        run: |
-          sudo apt-get install -y ./dist/victory-xmem-gui_0.3.0_all.deb
-          config=$(mktemp -d)
-          set +e
-          timeout 8s xvfb-run -a dbus-run-session -- env XDG_CONFIG_HOME="$config" XDG_DATA_HOME="$config/data" /usr/bin/victory-xmem
-          status=$?
-          set -e
-          if [ "$status" -ne 124 ]; then
-            echo "GUI did not remain open for the smoke-test window (exit $status)"
-            rm -rf "$config"
-            exit 1
-          fi
-          test -x "$config/data/victory-xmem/project/setup.sh"
-          test -x "$config/data/victory-xmem/project/run.sh"
-          test -f "$config/data/victory-xmem/project/crates/victory-hle/Cargo.toml"
-          test -f "$config/data/victory-xmem/project/.packaged-project-version"
-          rm -rf "$config"
-      - uses: actions/upload-artifact@v4
-        with:
-          name: victory-xmem-gui-deb
-          path: dist/victory-xmem-gui_0.3.0_all.deb
-          if-no-files-found: error
+          version=$(head -n 1 debian/changelog | sed -E 's/^[^(]+\\(([^)]+)\\).*/\\1/' | cut -d- -f1)
+          dpkg-deb --info "dist/victory-xmem-project_${version}_all.deb"
+          dpkg-deb --contents "dist/victory-xmem-project_${version}_all.deb"
+          dpkg-deb --contents "dist/victory-xmem-project_${version}_all.deb" | grep -q 'usr/share/victory-xmem/project/run.sh'
+          dpkg-deb --contents "dist/victory-xmem-project_${version}_all.deb" | grep -q 'usr/share/victory-xmem/project/setup.sh'
