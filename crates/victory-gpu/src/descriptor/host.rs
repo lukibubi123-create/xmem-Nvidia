@@ -5974,10 +5974,9 @@ mod tests {
         assert!(q.due(16, 100).iter().any(|d| d.0 == 98));
     }
 
-    /// Slots held back for lack of room on the card are not handed out
-    /// until their frame, keep their place, are not counted as waiting
-    /// for their memory, and all come back at once when the card has room;
-    /// a slot written again meanwhile is the title's new write.
+    /// Slots held for lack of card room stay out of the due list until
+    /// explicitly woken or room is reported. They are not counted as waiting
+    /// for their memory; a write while held replaces only that slot's write.
     #[test]
     fn slots_held_for_lack_of_room_come_back_when_there_is_room() {
         let mut q = TextureQueue::default();
@@ -5986,7 +5985,7 @@ mod tests {
         }
         let due = q.due(1, 100);
         assert_eq!(due.len(), 4);
-        // The card is full: slots 20 and 21 are held back until frame 101.
+        // The card is full: slots 20 and 21 are held until room is reported.
         for &(index, write) in due.iter().filter(|d| d.0 < 22) {
             q.hold(index, write);
         }
@@ -5994,16 +5993,28 @@ mod tests {
         assert!(!now.contains(&20) && !now.contains(&21));
         assert!(now.contains(&22) && now.contains(&23));
         assert_eq!(q.census(2)[2], 0, "held slots do not wait for their memory");
-        // Due again at their frame, in the order they had.
-        assert_eq!(q.due(101, 100), due);
-        // Slot 21 is written again while held: due as written.
+        // Merely advancing the frame does not release held slots.
+        assert_eq!(q.due(101, 100).len(), 2);
+        // Slot 21 is written again while held: its new write is due at once.
         q.written(21, 3, 0, false);
         assert!(q.due(3, 100).iter().any(|d| d.0 == 21));
-        // Room again at frame 5: slot 20 is due at once, and only it was
-        // still held as it was.
+        // Room releases only slot 20, which is still held as its old write.
         assert_eq!(q.room(5), 1);
         assert!(q.due(5, 100).iter().any(|d| d.0 == 20));
         assert_eq!(q.room(6), 0);
+
+        // A separate queue verifies that releasing held slots restores their
+        // original order when none of the held writes has been replaced.
+        let mut ordered = TextureQueue::default();
+        for i in 0..4u32 {
+            ordered.written(20 + i, 1, 0, false);
+        }
+        let original = ordered.due(1, 100);
+        for &(index, write) in original.iter().filter(|d| d.0 < 22) {
+            ordered.hold(index, write);
+        }
+        assert_eq!(ordered.room(5), 2);
+        assert_eq!(ordered.due(5, 100), original);
     }
 
     /// Textures of which only the smallest levels are held, packed into
