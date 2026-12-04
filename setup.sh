@@ -75,7 +75,7 @@ pkg() {
       esac;;
     *fedora*|*rhel*)
       case "$t" in
-        xz) echo xz;; python3-venv) echo python3-venv;; ninja) echo ninja-build;; glslangValidator) echo glslang;;
+        xz) echo xz;; python3-venv) echo python3;; ninja) echo ninja-build;; glslangValidator) echo glslang;;
         clang-cl) echo clang;; lld-link) echo lld;; llvm-lib) echo llvm;;
         x86_64-w64-mingw32-gcc) echo mingw64-gcc;; x86_64-w64-mingw32-strip) echo mingw64-binutils;;
         widl) echo mingw64-tools;; cargo|rustup) echo rustup;; systemd-run) echo systemd;; unshare) echo util-linux;;
@@ -83,7 +83,7 @@ pkg() {
       esac;;
     *debian*|*ubuntu*)
       case "$t" in
-        xz) echo xz-utils;; ninja) echo ninja-build;; glslangValidator) echo glslang-tools;;
+        xz) echo xz-utils;; python3-venv) echo python3-venv;; ninja) echo ninja-build;; glslangValidator) echo glslang-tools;;
         clang-cl) echo clang-19;; lld-link) echo lld-19;; llvm-lib) echo llvm-19;;
         x86_64-w64-mingw32-gcc|x86_64-w64-mingw32-strip) echo mingw-w64;;
         widl) echo mingw-w64-tools;; cargo|rustup) echo rustup;; systemd-run) echo systemd;; unshare) echo util-linux;;
@@ -193,8 +193,10 @@ step_tools() {
   for t in git curl unzip tar xz python3 ninja glslangValidator x86_64-w64-mingw32-gcc x86_64-w64-mingw32-strip widl cargo rustup make flex bison systemd-run unshare; do
     command -v "$t" >/dev/null || missing+=("$t")
   done
-  if ! python3 -m venv --help >/dev/null 2>&1; then
+  if ! python3 -m venv "$deps/.venv-check" >/dev/null 2>&1; then
     missing+=(python3-venv)
+  else
+    rm -rf "$deps/.venv-check"
   fi
   if [ -z "${PROTON_DIR:-}" ]; then
     command -v wine >/dev/null || missing+=(wine)
@@ -203,11 +205,26 @@ step_tools() {
     install_missing_tools "${missing[@]}" || exit 1
     for t in "${missing[@]}"; do
       if [ "$t" = python3-venv ]; then
-        python3 -m venv --help >/dev/null 2>&1 || { echo "python3 venv support is still unavailable."; exit 1; }
+        python3 -m venv "$deps/.venv-check" >/dev/null 2>&1 || { echo "python3 venv support is still unavailable."; exit 1; }
+        rm -rf "$deps/.venv-check"
       else
         command -v "$t" >/dev/null || { echo "Required tool is still unavailable after package installation: $t"; exit 1; }
       fi
     done
+    for t in clang-cl lld-link llvm-lib; do
+      if ! command -v "$t" >/dev/null; then
+        found=$(versioned "$t" || true)
+        [ -n "$found" ] && ln -sfn "$found" "$deps/bin/$t"
+      fi
+    done
+    if ! command -v widl >/dev/null; then
+      for found in x86_64-w64-mingw32-widl $(compgen -c widl- 2>/dev/null); do
+        if command -v "$found" >/dev/null; then
+          ln -sfn "$(command -v "$found")" "$deps/bin/widl"
+          break
+        fi
+      done
+    fi
   fi
   if ! "$deps/venv/bin/python3" -c "import mesonbuild, mako, yaml, packaging" 2>/dev/null; then
     python3 -m venv "$deps/venv"
