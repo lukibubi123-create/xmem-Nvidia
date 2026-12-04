@@ -109,8 +109,6 @@ run_privileged() {
     pkexec "$@"
   else
     echo "Cannot request administrator privileges: pkexec is not installed."
-    echo "Install the missing packages manually with:"
-    install_hint "$@"
     return 1
   fi
 }
@@ -122,6 +120,11 @@ install_missing_tools() {
   done
   mapfile -t packages < <(printf '%s\n' "${packages[@]}" | sort -u)
   echo "The following system packages are missing: ${packages[*]}"
+  if (( EUID != 0 )) && ! command -v pkexec >/dev/null 2>&1; then
+    echo "PolicyKit (pkexec) is unavailable; install these packages manually:"
+    install_hint "${tools[@]}"
+    return 1
+  fi
   echo "Requesting administrator permission to install them…"
   case "$(distro)" in
     *debian*|*ubuntu*)
