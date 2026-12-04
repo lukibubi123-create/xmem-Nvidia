@@ -223,7 +223,7 @@ struct Um {
     unmap2: Unmap2,
     ram: u32,
     vendor: u32,
-    vram: Option<(u32, u64)>,
+    vram: Option<(u32, u64, u64)>,
     anchor: u64,
     state: Mutex<State>,
 }
@@ -547,12 +547,11 @@ fn card_memory(memory: &MemoryProperties, vendor: u32) -> Option<(u32, u64)> {
         );
         return None;
     }
-    Some((
-        kind as u32,
-        reached
-            .saturating_sub(card_kept_for_host(vendor, reached))
-            .max(CARD_FOR_TITLE_AT_LEAST),
-    ))
+    let room = reached
+        .saturating_sub(card_kept_for_host(vendor, reached))
+        .max(CARD_FOR_TITLE_AT_LEAST);
+    let host_keep = reached.saturating_sub(room);
+    Some((kind as u32, room, host_keep))
 }
 
 /// The total title-pool ceiling derived from a live process budget.
@@ -568,8 +567,12 @@ fn live_card_room(
     used: u64,
     renderer_keep: u64,
 ) -> u64 {
-    let additional = budget.saturating_sub(used).saturating_sub(renderer_keep);
-    policy_room.min(live_title.saturating_add(additional))
+    // CurrentUsage includes the title pools. Remove their known share to
+    // estimate what the renderer already holds, then preserve the larger of
+    // its current use and its configured total reserve.
+    let renderer_used = used.saturating_sub(live_title);
+    let renderer_floor = renderer_used.max(renderer_keep);
+    policy_room.min(budget.saturating_sub(renderer_floor))
 }
 
 fn load() -> Option<Um> {
@@ -731,7 +734,7 @@ fn load() -> Option<Um> {
     tracing::info!(
         ram,
         vram = ?vram.map(|(kind, _)| kind),
-        card_mb_for_title = vram.map_or(0, |(_, room)| room >> 20),
+        card_mb_for_title = vram.map_or(0, |(_, room, _)| room >> 20),
         "unified memory: title graphics memory is the card driver's own, shown to the title where it asks"
     );
     Some(um)
@@ -756,17 +759,17 @@ impl Um {
     }
 
     fn card_memory(&self, bytes: u64) -> Option<(u64, usize)> {
-        let (kind, policy_room) = self.vram?;
+        let (kind, policy_room, renderer_keep) = self.vram?;
         // NVIDIA's DXGI query is backed by the same Vulkan heap budget used
         // by DXVK. CurrentUsage is process-wide and already includes our live
-        // title pools, so only the remaining headroom is added to LIVE_VRAM.
-        // Keep the existing static ceiling as a second, conservative bound.
+        // title pools, so subtract those to estimate the renderer's current
+        // use and preserve its total reserve (not an additional reserve).
+        // Keep the existing static title ceiling as a second bound.
         let room = if self.vendor == NVIDIA {
             crate::host::host()
                 .and_then(|host| host.video_memory())
                 .filter(|[budget, ..]| *budget > 0)
                 .map_or(policy_room, |[budget, used, ..]| {
-                    let renderer_keep = crate::resource::targets_room_kept(Some(budget));
                     live_card_room(
                         policy_room,
                         LIVE_VRAM.load(Ordering::Acquire),
@@ -1604,25 +1607,26 @@ mod tests {
     fn live_budget_limits_additional_title_vram_without_double_counting() {
         let gib = 1u64 << 30;
         // CurrentUsage includes the 2 GiB already held by title pools.
-        // Keep 1 GiB for renderer growth; only another 2 GiB is admitted.
+        // The renderer currently holds 2 GiB; its 4 GiB total reserve leaves
+        // room for one more GiB of title pools under the 7 GiB process budget.
         assert_eq!(
-            live_card_room(4 * gib, 2 * gib, 7 * gib, 4 * gib, gib),
-            4 * gib
+            live_card_room(4 * gib, 2 * gib, 7 * gib, 4 * gib, 4 * gib),
+            3 * gib
         );
-        // If the process is already at its budget, no further title pool fits.
+        // Once renderer use exceeds its reserve, preserve current use instead.
         assert_eq!(
-            live_card_room(4 * gib, 2 * gib, 7 * gib, 7 * gib, gib),
+            live_card_room(4 * gib, 2 * gib, 7 * gib, 7 * gib, 4 * gib),
             2 * gib
         );
         // A shrinking budget stops new admissions without invalidating live pools.
         assert_eq!(
-            live_card_room(4 * gib, 3 * gib, 6 * gib, 7 * gib, gib),
-            3 * gib
+            live_card_room(4 * gib, 3 * gib, 6 * gib, 7 * gib, 4 * gib),
+            2 * gib
         );
         // Missing headroom is clamped rather than underflowing.
         assert_eq!(
-            live_card_room(4 * gib, 0, 6 * gib, 7 * gib, gib),
-            0
+            live_card_room(4 * gib, 0, 6 * gib, 7 * gib, 4 * gib),
+            2 * gib
         );
     }
 
