@@ -266,6 +266,15 @@ fn release_vram(counter: &AtomicU64, bytes: u64) {
 
 const CARD_KEPT_FOR_HOST: u64 = 12 << 30;
 const CARD_FOR_TITLE_AT_LEAST: u64 = 1 << 30;
+const NVIDIA_RENDERER_BUDGET_PERCENT: u64 = 65;
+
+/// An explicit reserve override is also used instead of the adaptive
+/// percentage below.
+fn card_keep_override_mb() -> Option<u64> {
+    std::env::var("VICTORY_UM_CARD_KEEP_MB")
+        .ok()
+        .and_then(|v| v.trim().parse::<u64>().ok())
+}
 
 /// The card's memory left to the host's own resources (render targets,
 /// textures): `VICTORY_UM_CARD_KEEP_MB`, or 12 GiB on AMD (sized for 16 GB
@@ -283,10 +292,23 @@ fn card_kept_for_host_with(vendor: u32, reached: u64, override_mb: Option<u64>) 
 }
 
 fn card_kept_for_host(vendor: u32, reached: u64) -> u64 {
-    let override_mb = std::env::var("VICTORY_UM_CARD_KEEP_MB")
-        .ok()
-        .and_then(|v| v.trim().parse::<u64>().ok());
-    card_kept_for_host_with(vendor, reached, override_mb)
+    card_kept_for_host_with(vendor, reached, card_keep_override_mb())
+}
+
+/// Raise NVIDIA's total renderer reserve with the live budget, unless the
+/// user explicitly chose a reserve. 65% is a provisional 8/12 GB profile:
+/// it leaves roughly 35% of the process budget for combined title pools.
+fn renderer_keep_for_budget(
+    base_keep: u64,
+    budget: u64,
+    override_mb: Option<u64>,
+) -> u64 {
+    if override_mb.is_some() {
+        return base_keep;
+    }
+    let adaptive = (u128::from(budget) * u128::from(NVIDIA_RENDERER_BUDGET_PERCENT) / 100)
+        as u64;
+    base_keep.max(adaptive)
 }
 
 const AMD: u32 = 0x1002;
@@ -775,7 +797,11 @@ impl Um {
                         LIVE_VRAM.load(Ordering::Acquire),
                         budget,
                         used,
-                        renderer_keep,
+                        renderer_keep_for_budget(
+                            renderer_keep,
+                            budget,
+                            card_keep_override_mb(),
+                        ),
                     )
                 })
         } else {
@@ -1627,6 +1653,29 @@ mod tests {
         assert_eq!(
             live_card_room(4 * gib, 0, 6 * gib, 7 * gib, 4 * gib),
             0
+        );
+    }
+
+    #[test]
+    fn nvidia_renderer_reserve_scales_with_the_live_budget() {
+        let gib = 1u64 << 30;
+        assert_eq!(
+            renderer_keep_for_budget(4 * gib, 7 * gib, None),
+            7 * gib * NVIDIA_RENDERER_BUDGET_PERCENT / 100
+        );
+        assert_eq!(
+            renderer_keep_for_budget(6 * gib, 10 * gib, None),
+            6 * gib + 500 * (1 << 20)
+        );
+        // An explicit MB override remains authoritative.
+        assert_eq!(
+            renderer_keep_for_budget(4 * gib, 7 * gib, Some(4096)),
+            4 * gib
+        );
+        // The adaptive reserve never reduces the existing 50% baseline.
+        assert_eq!(
+            renderer_keep_for_budget(5 * gib, 7 * gib, None),
+            5 * gib
         );
     }
 
