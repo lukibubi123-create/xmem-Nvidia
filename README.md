@@ -149,6 +149,10 @@ It is not part of this runtime project and can be installed independently.
 The launcher expects this project's source package at
 `/usr/share/victory-xmem/project`.
 
+The XMem–Launcher core capability contract is defined in
+[docs/launcher-interface.md](docs/launcher-interface.md), with the current
+release declaration in [launcher-compat.json](launcher-compat.json).
+
 
 ## Patches
 
