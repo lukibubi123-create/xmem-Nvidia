@@ -118,6 +118,7 @@ The precise accounting formula must be derived from the existing Vulkan allocato
 - [x] Step E: title pool policy (live budget plus adaptive NVIDIA renderer reserve; 65% is provisional).
 - [x] Step F: opportunistic resource pressure (existing texture admission/eviction and mip policies already consume the same DXGI budget signal).
 - [ ] Step G: validation and tuning.
+- [x] Added a dedicated Windows CI workflow for `cargo test -p victory-gpu --lib`; first run is in progress.
 
 ### Implementation note — atomic reservation
 
