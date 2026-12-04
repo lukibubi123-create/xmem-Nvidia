@@ -60,6 +60,8 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y gettext dpkg-dev python3-gi gir1.2-gtk-4.0 gir1.2-adw-1 xvfb dbus-x11
+      - name: Check project setup script syntax
+        run: bash -n setup.sh
       - name: Build Debian package
         run: bash debian/build-deb.sh
       - name: Inspect package
