@@ -336,6 +336,38 @@ fn the_record_count_of_a_structured_buffer_read_by_index() {
     }
 }
 
+/// Large structured indices must not wrap their byte offset back into a
+/// small, valid part of the buffer. This exercises the 2-GiB sign boundary
+/// and the 4-GiB 32-bit multiplication boundary with a deliberately tiny
+/// resource: a wrapped access would read dword 0 (77), not the required zero.
+#[test]
+fn large_structured_indices_do_not_wrap_into_the_buffer() {
+    let (mut data, texel) = ([0u32; 12], [[0.0; 4]; 1]);
+    data[0] = 77;
+    let views = [
+        View::Buffer {
+            data: &data,
+            stride: Stride::Raw,
+        },
+        View::Texture(1, 1, &texel),
+        View::RawUav(2),
+    ];
+    for shift in [25u32, 26] {
+        let load = [
+            0x7E06_02C0, // v_mov_b32 v3, 64
+            0x3406_0083 | (shift << 8), // v_lshlrev_b32 v3, shift, v3
+            0xE030_2000, // buffer_load_dword v5, v3, s[8:11], 0 idxen
+            0x8002_0503,
+            0x7E0A_0505, // v_readfirstlane_b32 s5, v5
+        ];
+        let words = [TABLE, COUNT, &load, STORE].concat();
+        let shader = build(&words, (4, 16)).expect("translates");
+        for (label, got) in run(&shader, &views) {
+            assert_eq!(got[..2], [3, 0], "{label}: index 64 << {shift}");
+        }
+    }
+}
+
 /// An upscaler counts its groups in a texture with atomics and sets the
 /// counter back with a store of one channel, 16 bits wide.
 #[test]
