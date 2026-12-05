@@ -30,20 +30,48 @@ is why this is Linux only. Details and measurements:
 
 ## Status (2026-12-04)
 
-About 14-17 fps at 2560x1440 (Series X profile, ray tracing on), steady for
-hours, on the one machine tested: Ryzen 7 5800X, 32 GB, RTX 4070 12 GB,
-Ubuntu 24.04, NVIDIA 615.71.09 with the open kernel modules. The decal
-heaps' defragmentation runs since 2026-12-04, and small textures take 4 KiB
+About 20-23 fps at 2560x1440 (Series X profile, the title rendering
+1706x960, ray tracing off), 15-18 fps with ray tracing on, on the one
+machine tested: Ryzen 7 5800X, 32 GB, RTX 4070 12 GB, Ubuntu 24.04, NVIDIA
+615.71.09 with the open kernel modules. Ray tracing is off by default since
+2026-12-04, as in other builds: the title's rays cost ~10 ms a frame here,
+and a light estimate stands in for them (`VICTORY_BVH_BUILDER=1` turns them
+on). The decal heaps' defragmentation runs, and small textures take 4 KiB
 multiples instead of 64 KiB (about 1 GB more room for textures, a half to
 three quarters fewer surfaces shown grey while their textures wait:
 `VICTORY_POOL_SMALL=0` turns it off). Not in that: one compute program that
 still needs waves of 64 lanes; and four ray-traced sun shadow pipelines that
-NVIDIA's compiler takes over 45 s for. In the prologue the card is the limit
-there, not the processor: it has work queued 84-96 % of every frame, and no
-thread of ours or the title's takes a whole core (the submitting thread 9-15
-ms of a 55-77 ms frame). The title's ray-traced light costs some 10 ms a
-frame (13.6-15.1 frames a second with it, 16.1-18.5 without:
-`VICTORY_BVH_BUILDER=0`).
+NVIDIA's compiler takes over 45 s for.
+
+### Frame rate (2026-12-04)
+
+Replays of the same recorded input (`VICTORY_INPUT_REPLAY`), RTX 4070 12 GB,
+Ryzen 7 5800X, driver 615.71.09, output 2560x1440 from the title's 1706x960
+(render scale 2/3, the default), frame generation off. Frames a second from
+5-second samples, over the stretch each replay repeats (a replay drifts once
+the frame rate changes where the player walks): the open world 5-35 s after
+the world is ready, the prison 85-125 s.
+
+| Scene | Ray tracing | Median fps | 5 % low (5 s) | Frame time p95 | Runs |
+|---|---|---|---|---|---|
+| Open world | off (default) | 21.6-23.5 | 15.2-15.7 | 64-66 ms | 3 |
+| Open world | on (`VICTORY_BVH_BUILDER=1`) | 15.2-17.8 | 8.7-13.3 | 75-115 ms | 2 |
+| Prison | off (default) | 20.1-21.4 | 17.7-18.2 | 55-57 ms | 2 |
+| Prison | on (`VICTORY_BVH_BUILDER=1`) | 15.6-17.1 | 13.0-15.8 | 63-77 ms | 2 |
+| Open world, 12-60 s | off, render scale 2/3 (default) | 16.3-17.0 | 14.9-15.5 | 64-67 ms | 3 |
+| Open world, 12-60 s | off, `VICTORY_RENDER_SCALE=0.5` | 19.6-20.3 | 16.7-19.0 | 53-60 ms | 2 |
+| Prison | off, `VICTORY_RENDER_SCALE=0.5` | 25.0-25.4 | 22.2-23.0 | 44-45 ms | 2 |
+
+With ray tracing off the frame line counts ~170-400 dropped dispatches a
+frame: those are the structure builder's, left out on purpose ("without rays,
+per frame" in the log). `VICTORY_RENDER_SCALE=0.5` (1280x720 inside
+2560x1440, ray tracing off) gives 17-24 % more frames a second with a
+slightly softer picture (lettering, hair) and nothing else changed; it is an
+option, the default stays 2/3. It makes no pipelines of its own since the
+embedded samplers keep their places (d4ddd5f): its runs made the same
+prepared pipelines from their blobs as the default's. (The open world's
+0.5 rows are taken over 12-60 s: one of its replays held a loading stall in
+5-35 s.)
 
 ## Tested on
 
@@ -76,6 +104,10 @@ PASS, WARN or FAIL with why; `play` prints its warnings in short.
 
 ## Known problems
 
+- With ray tracing off (the default) some dark rooms fill with an
+  orange-brown haze, e.g. the prison's common room: the light estimate that
+  stands in for the rays lights the air there. `VICTORY_BVH_BUILDER=1` gives
+  the ray-traced picture, at ~4-6 fps less.
 - With driver 620.73 the player character's lips look pursed and pushed
   forward (not with 615.71.09); the cause is not found yet. It comes from
   the face network's programs (leaving them out gives a neutral mouth), and
@@ -125,8 +157,8 @@ Settings go after the mode, or in `run.conf`:
 | `VICTORY_OUTPUT=2560x1440` | Render size |
 | `VICTORY_FULLSCREEN=1` | Borderless full screen |
 | `VICTORY_FULLSCREEN_RES=2560x1440` | Its size, if not the screen's |
-| `VICTORY_BVH_BUILDER=0` | No ray tracing |
-| `VICTORY_RENDER_SCALE=0.5` | The title's render scale (2/3 by default): 0.5 is 1280x720 inside 2560x1440, ~5-13 % more frames a second, a softer picture ([nvidia/README.md](nvidia/README.md)) |
+| `VICTORY_BVH_BUILDER=1` | Ray tracing on (off by default: ~4-6 fps more without it; a light estimate stands in) |
+| `VICTORY_RENDER_SCALE=0.5` | The title's render scale (2/3 by default): 0.5 is 1280x720 inside 2560x1440, 17-24 % more frames a second with ray tracing off, a slightly softer picture ([nvidia/README.md](nvidia/README.md)) |
 | `VICTORY_SKIP_BINK=1` | Skip the title's movies that play once (logos, intro); `all` skips the looping menu backgrounds too (they stay dark). Off by default |
 | `MUTE=1` | No sound |
 | `AUTO_ENTER=1` | Pass the account screen by itself (Enter through the stand-in pad until the world draws; `AUTO_ENTER=xtest`: X11 key events to the window, as before) |
