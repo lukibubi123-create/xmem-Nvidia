@@ -1,4 +1,4 @@
-name: Rust victory-hle and victory-shader tests
+name: Rust victory, loader, HLE and shader tests
 
 # Keep the shader translator and the PR #9 GPU safety/VRAM regressions exercised on Windows.
 
@@ -8,12 +8,14 @@ on:
       - "Cargo.toml"
       - "Cargo.lock"
       - "crates/**"
+      - "apps/**"
       - ".github/workflows/rust-tests.yml"
   pull_request:
     paths:
       - "Cargo.toml"
       - "Cargo.lock"
       - "crates/**"
+      - "apps/**"
       - ".github/workflows/rust-tests.yml"
   workflow_dispatch:
 
@@ -26,7 +28,7 @@ concurrency:
 
 jobs:
   victory-hle:
-    name: cargo test -p victory-hle -p victory-shader
+    name: cargo test -p victory -p victory-loader -p victory-hle -p victory-shader
     runs-on: windows-latest
     steps:
       - name: Check out repository
@@ -40,8 +42,8 @@ jobs:
         with:
           cache-on-failure: true
 
-      - name: Run victory-hle and victory-shader tests
-        run: cargo test --locked -p victory-hle -p victory-shader
+      - name: Run victory, loader, HLE and shader tests
+        run: cargo test --locked -p victory -p victory-loader -p victory-hle -p victory-shader
 
       # WIDE is opt-in and shader_opt() is cached per process. Run the
       # overflow regression in a fresh process with the vector-load pass on.
