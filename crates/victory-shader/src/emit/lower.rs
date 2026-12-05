@@ -10419,8 +10419,6 @@ impl<'a> Lower<'a> {
                     let sane = self.s.m.cmp(self.cur, pred::IULT, x, most);
                     x = self.s.m.select(self.cur, sane, x, zero);
                 }
-                let zero = self.s.m.i32(0);
-                let x = self.end_guarded(at, &[(x, zero)])[0];
                 self.write(inst, Reg::S(code + k as u8), x, None);
             }
             return Ok(());
