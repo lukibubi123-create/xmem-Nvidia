@@ -78,11 +78,12 @@ This is the durable handoff for future agent sessions. Read it before investigat
 
 ## Current next actions
 
-1. On the user's PikaOS + NVIDIA driver 620 machine, verify the VKD3D-Proton log recognizes `small_vram_rebar` and activates the expected ReBAR mapping with Proton Experimental.
-2. Run the existing `test_layer` against the target NVIDIA driver; distinguish this from hosted compile/link CI.
-3. Exercise normal gameplay and compare transfer/frametime behavior with the ReBAR path active.
-4. Test ordinary input, then input recording/replay. Keep both tape variables unset for normal play.
-5. Benchmark Group 1.1 with telemetry disabled and enabled on the same reproducible route; account for the opt-in instrumentation overhead.
+1. Finish source-level coverage review for raw-buffer offset handling: add focused tests for the cbuffer scalar route and inspect the separate `raw_dwords`/`WIDE` path. Keep the 40-bit root-memory/page-directory address model separate.
+2. On the user's PikaOS + NVIDIA driver 620 machine, verify the Proton Experimental / VKD3D-Proton log recognizes `small_vram_rebar` and activates the expected ReBAR mapping.
+3. Run the existing `test_layer` against the target NVIDIA driver; distinguish this from hosted compile/link CI.
+4. Only after those focused checks, exercise gameplay and compare transfer/frametime behavior with the ReBAR path active. Avoid repeated long game starts for shader compiler iterations.
+5. Test ordinary input, then input recording/replay. Keep both tape variables unset for normal play.
+6. Benchmark Group 1.1 with telemetry disabled and enabled on the same reproducible route; account for the opt-in instrumentation overhead.
 
 ## Progress log
 
@@ -181,3 +182,11 @@ This is the durable handoff for future agent sessions. Read it before investigat
 - This is the current functional baseline, not a versioned machine-readable API. No machine-readable progress/status channel or interface-version/capability query currently exists.
 - Do not modify doctor.sh, run.sh, setup.sh, build.sh, or other established scripts merely to formalize the current interface or implement update management. Any such change needs a specific reviewed design and explicit authorization.
 - No runtime or launcher code was changed when documenting this interface.
+
+
+## Shader offset fixes merged — 2026-12-05
+
+- PR #32 merged the structured-buffer large-index overflow fix. Its conservative boundary remains documented in `nvidia/README.md`: structured raw-buffer byte offsets at or above 2 GiB are treated as out of range until a windowed-descriptor or equivalent 64-bit strategy exists.
+- PR #33 merged the multi-dword scalar raw-buffer component-offset overflow fix. It guards both the raw SRV/picked-view and raw constant-buffer scalar lowering routes. The regression `multi_dword_scalar_buffer_load_does_not_wrap_component_offsets` directly exercises the raw SRV route with a sentinel at byte zero and an in-range control. The user confirmed PR #33 CI was green.
+- The scalar cbuffer route and the separate `raw_dwords`/`WIDE` vector path still need independent regression coverage. Root-memory and `resource::MEMORY` page-directory accesses use a different 40-bit address model and must be investigated separately.
+- No game launch or target Proton/Linux/NVIDIA runtime validation is claimed for PR #33. The next integration check remains verification of `small_vram_rebar` in the user's Proton Experimental / NVIDIA 620 environment; do not confuse hosted CI with target-runtime evidence.
