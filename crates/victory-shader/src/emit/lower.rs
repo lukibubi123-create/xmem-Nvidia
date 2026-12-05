@@ -12483,15 +12483,14 @@ impl<'a> Lower<'a> {
     /// a wrapped multiply can otherwise address the beginning of the view.
     fn structured_byte_offset(&mut self, element: V, offset: V, stride: u32) -> V {
         let c = self.cur;
-        let product = self.s.m.bin(c, Bin::Mul, element, self.s.m.i32(stride));
+        let stride_value = self.s.m.i32(stride);
+        let product = self.s.m.bin(c, Bin::Mul, element, stride_value);
         let byte = self.s.m.bin(c, Bin::Add, product, offset);
         let max_element = self.s.m.i32(u32::MAX / stride);
+        let two_gib = self.s.m.i32(0x8000_0000);
         let too_many = self.s.m.cmp(c, pred::IUGT, element, max_element);
         let add_wrapped = self.s.m.cmp(c, pred::IULT, byte, product);
-        let high_bit = self
-            .s
-            .m
-            .cmp(c, pred::IUGE, byte, self.s.m.i32(0x8000_0000));
+        let high_bit = self.s.m.cmp(c, pred::IUGE, byte, two_gib);
         let outside = self.s.m.i32(0x7fff_ffff);
         let byte = self.s.m.select(c, too_many, outside, byte);
         let byte = self.s.m.select(c, add_wrapped, outside, byte);
