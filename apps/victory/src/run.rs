@@ -298,6 +298,34 @@ pub fn run(
         // SAFETY: the image stays mapped and nothing of it has run yet.
         unsafe { victory_loader::memory_budget::apply_asked(image.base(), size) };
     }
+    // The title's 16-bit range allocator (upstream #466): fix the lock race and free-node sentinel.
+    // On by default; VICTORY_RANGE_ALLOCATOR_FIX=0 leaves the image as it is.
+    #[cfg(windows)]
+    if execute {
+        if std::env::var_os("VICTORY_RANGE_ALLOCATOR_FIX").is_some_and(|v| v == "0") {
+            tracing::info!("range allocator: left as it is (VICTORY_RANGE_ALLOCATOR_FIX=0)");
+        } else {
+            let size = image.info().size_of_image as usize;
+            // SAFETY: the image stays mapped and nothing of it has run yet.
+            unsafe { victory_loader::range_allocator::apply(image.base(), size) };
+        }
+    }
+    #[cfg(windows)]
+    if execute {
+        if let Some(asked) = victory_loader::stream_budget::asked() {
+            let size = image.info().size_of_image as usize;
+            // SAFETY: the image stays mapped and nothing of it has run yet.
+            unsafe { victory_loader::stream_budget::apply(image.base(), size, asked) };
+        }
+    }
+    #[cfg(windows)]
+    if execute {
+        if let Some(levels) = victory_loader::texture_detail::asked() {
+            let size = image.info().size_of_image as usize;
+            // SAFETY: the image stays mapped and nothing of it has run yet.
+            unsafe { victory_loader::texture_detail::apply(image.base(), size, levels) };
+        }
+    }
     if !execute {
         println!("not executing (pass --execute to start the title)");
         return Ok(());

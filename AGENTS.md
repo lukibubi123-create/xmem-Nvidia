@@ -209,3 +209,11 @@ This is the durable handoff for future agent sessions. Read it before investigat
 - Regression coverage added for dynamic CBV fallback, CBV raw-twin, dynamically picked CBV/raw-twin views, and WIDE used-SRV/picked-view/vector chunk-wrap paths. WIDE-specific tests run in fresh processes with `VICTORY_SHADER_OPT=127`.
 - User confirmed PR #35 CI was all green and merged it on 2026-12-05 (merge commit `5ada52a01b822a152a8117ad708f2aef911180b6`). No game launch or target Proton/Linux/NVIDIA runtime validation is claimed; those remain separate integration checks.
 - The 40-bit root-memory / `resource::MEMORY` page-directory address model remains intentionally distinct from ordinary 32-bit raw-view byte offsets. The structured-buffer 2 GiB conservative boundary from PR #32 is also unchanged.
+
+## Upstream integration — 2026-12-05
+
+- Prepared the upstream `CrumbleCode/VIctory-xmem-Nvidia` head `ceb69185f7c1a1b11d8df840e5b104285f8c7142` on the dedicated integration branch, including its 16-commit dependency chain.
+- Preserved fork-only changes while applying upstream changes. The overlapping `run.rs`, `pool.rs`, `resource.rs`, and `um.rs` hunks were integrated around the local memory-budget, VRAM-budget and pool-reservation logic rather than replacing those sections.
+- Retained the existing PCIe No Snoop check in `tools/doctor.sh`; it already provides the same read-only diagnostic with additional command-availability handling, so the upstream variant was not duplicated.
+- `run.conf` was not changed. The new card guard, pool shrink, streaming-budget and texture-detail switches remain opt-in; the upstream range-allocator fix is enabled by default but can be disabled with `VICTORY_RANGE_ALLOCATOR_FIX=0`.
+- Source integration is not runtime validation. Run focused Rust/Windows builds and tests plus CI before considering this branch ready for main; do not claim gameplay validation from CI.

@@ -62,6 +62,8 @@ pub mod object;
 #[cfg(windows)]
 pub mod pipeline;
 #[cfg(windows)]
+mod guard;
+#[cfg(windows)]
 mod pool;
 #[cfg(all(windows, feature = "diagnostics"))]
 mod popwatch;

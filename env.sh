@@ -28,6 +28,14 @@ if [ "$VICTORY_GPU" = nvidia ]; then
   done
   # DXVK's dxgi reports an NVIDIA card as AMD by default; VIctory picks its paths by the real one.
   export DXVK_CONFIG="dxgi.hideNvidiaGpu = False${DXVK_CONFIG:+; $DXVK_CONFIG}"
+  # A box with more than one Vulkan card re-picks the card every run (the first
+  # that has everything it is asked for), so the title can land on another card
+  # than the run before. VKD3D_VULKAN_DEVICE (vkd3d-proton's device index or
+  # UUID, e.g. set in run.conf) pins it; exported here so it reaches wine from
+  # wherever it was set, and unset changes nothing.
+  if [ -n "${VKD3D_VULKAN_DEVICE:-}" ]; then
+    export VKD3D_VULKAN_DEVICE
+  fi
   # NVIDIA's own shader cache stops at 1 GB by default and drops the oldest:
   # the title's ~95,000 pipelines take more, and dropped ones are compiled again.
   export __GL_SHADER_DISK_CACHE=1 __GL_SHADER_DISK_CACHE_SKIP_CLEANUP=1
