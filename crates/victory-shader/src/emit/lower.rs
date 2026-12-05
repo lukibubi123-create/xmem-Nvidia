@@ -10131,13 +10131,15 @@ impl<'a> Lower<'a> {
     /// computes their offsets in 32-bit registers, and `x - 4` and `x` at
     /// `x = 0` are one dword out of the view and its first one, where one
     /// call from `x - 4` on would read both out of it.
+    /// For page-mapped title memory (40-bit carry handled by the caller),
+    /// a bounded slot-table lookup, or a single-dword read with no component
+    /// offset to advance.
     fn raw_dwords_unchecked(&mut self, h: V, addr: V, count: u32) -> Vec<V> {
         self.raw_dwords_inner(h, addr, count, false)
     }
 
-    /// The same vector load for an ordinary raw view, whose byte offsets are
-    /// 32-bit. Page-mapped title memory uses raw_dwords_unchecked instead: its address
-    /// has a separate 40-bit carry model.
+    /// Vector load from an ordinary raw view. Its 32-bit byte offset must not
+    /// wrap as the components advance.
     fn raw_dwords_raw_view(&mut self, h: V, addr: V, count: u32) -> Vec<V> {
         self.raw_dwords_inner(h, addr, count, true)
     }
