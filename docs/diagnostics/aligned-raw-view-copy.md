@@ -14,6 +14,13 @@ D3D12 verlangt für die Startposition einer Raw-SRV-/Raw-UAV-View eine 16-Byte-A
 
 ## Relevanter Stand im Diagnose-Ausgangsbranch
 
+**Präzisierung nach erneutem Quellabgleich:** Im aktuellen Diagnose-Branch ist `RAW_ALIGN` bereits 16 (nicht 4). `buffer_view_ok` erzwingt diese Grenze für Raw-Descriptors. `raw_window` wandelt strukturierte Views nur dann in Raw-Views um, wenn der berechnete Start bereits 16-byte-ausgerichtet ist. `twin_window` kann den separaten Raw-Twin auf die vorherige 16-Byte-Grenze setzen; das löst aber nicht die Ausrichtung des primären Raw-Descriptors. Die bisherige Logik verhindert damit unzulässige Descriptors eher, als dass sie jeden unaligned Raw-View korrekt abbildet.
+
+`view_home(...)` erkennt `off_elements(...)`. Für unaligned typed/in-place Views gibt es `shadow::phase(...)`, das um 64-KiB-Schritte verschiebt. Da 64 KiB durch 16 teilbar sind, kann dieser Mechanismus einen Modulo-16-Offset nicht korrigieren. Für unaligned raw Views wird keine neue View-Copy erzeugt.
+
+Root-SRV/UAVs sind ein separater Pfad: `draw.rs` nutzt `USER_VIEW_BIAS`, richtet den dynamischen Raw-Descriptor um `offset & 15` zurück aus und lässt den Shader den Bias addieren. Das ist eine funktionierende Architektur-Referenz für Root-Views, aber keine allgemeine Lösung für Descriptor-Heap-Views.
+
+
 ### Descriptor-Erzeugung: `crates/victory-gpu/src/descriptor/host.rs`
 
 - `buffer_copy(view)` ermittelt den Shadow über den gesamten Buffer (`buffer_extent`) und leitet die View über `view_home(...)` weiter. Das ist wichtig: Descriptor-Erzeugung und Draw-Vorbereitung müssen denselben Shadow auswählen.
