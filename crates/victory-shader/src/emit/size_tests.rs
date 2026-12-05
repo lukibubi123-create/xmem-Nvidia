@@ -15,6 +15,14 @@ use crate::{ShaderError, io, ir, resource, structure};
 /// s0 and the view heap at s1; `srv`: the dwords and the stride of the used
 /// resource at the table's first entry (the third is a raw UAV).
 fn build(words: &[u32], srv: (u8, u32)) -> Result<HostShader, ShaderError> {
+    build_with_kind(words, srv, ResourceType::Srv)
+}
+
+fn build_with_kind(
+    words: &[u32],
+    srv: (u8, u32),
+    kind: ResourceType,
+) -> Result<HostShader, ShaderError> {
     let param = |root, user_data| RootParam {
         root,
         table_offset_dwords: 0,
@@ -39,7 +47,7 @@ fn build(words: &[u32], srv: (u8, u32)) -> Result<HostShader, ShaderError> {
         vgprs: 32,
         layout: vec![param(RootType::Table, 0), param(RootType::ResourceHeap, 1)],
         used: vec![
-            range(ResourceType::Srv, 0, srv.0, srv.1),
+            range(kind, 0, srv.0, srv.1),
             range(ResourceType::Uav, 16, 4, 0),
         ],
         io: StageIo::Cs(ComputeIo {
@@ -408,6 +416,73 @@ fn multi_dword_scalar_buffer_load_does_not_wrap_component_offsets() {
     }
 }
 
+/// A dynamic multi-dword CBV load must not wrap a later component to
+/// byte zero. This exercises the cbufferLoadLegacy fallback, separately
+/// from the raw-SRV path above.
+#[test]
+fn multi_dword_cbuffer_load_does_not_wrap_component_offsets() {
+    let program = |offset: u32| {
+        let load = [
+            0xF408_0601, // s_load_dwordx4 s[24:27], s[2:3], 0: the CBV descriptor
+            0xFA00_0000,
+            0xBE8C_03FF, // s_mov_b32 s12, offset
+            offset,
+            0xF424_010C, // s_buffer_load_dwordx2 s[4:5], s[24:27], s12
+            0x1800_0000,
+        ];
+        [TABLE, &load, STORE].concat()
+    };
+    let shader = build_with_kind(&program(0xFFFF_FFFC), (4, 0), ResourceType::Cbv)
+        .expect("translates");
+    let (data, texel) = ([77u32, 88, 99, 111], [[0.0; 4]; 1]);
+    let views = [
+        View::Cbv(&data),
+        View::Texture(1, 1, &texel),
+        View::RawUav(2),
+    ];
+    for (label, got) in run(&shader, &views) {
+        assert_eq!(
+            got[..2],
+            [0, 0],
+            "{label}: the second CBV dword wrapped to the sentinel at byte zero"
+        );
+    }
+
+    let shader = build_with_kind(&program(0), (4, 0), ResourceType::Cbv).expect("translates");
+    for (label, got) in run(&shader, &views) {
+        assert_eq!(got[..2], [77, 88], "{label}: in-range control");
+    }
+
+    // With raw twins enabled, a table CBV is read through its raw twin and
+    // therefore uses raw_dwords rather than cbufferLoadLegacy.
+    let twin = [177u32, 188, 199, 211];
+    let raw = |data| View::Buffer {
+        data,
+        stride: Stride::Raw,
+    };
+    let other = || View::Texture(1, 1, &texel);
+    let twin_views = [
+        View::Cbv(&data),
+        other(),
+        other(),
+        other(),
+        raw(&twin),
+        other(),
+        View::RawUav(2),
+    ];
+    super::shader::RAW_VIEWS_HERE.set(Some(4));
+    let out_of_range =
+        build_with_kind(&program(0xFFFF_FFFC), (4, 0), ResourceType::Cbv).expect("translates");
+    let in_range = build_with_kind(&program(0), (4, 0), ResourceType::Cbv).expect("translates");
+    super::shader::RAW_VIEWS_HERE.set(None);
+    for (label, got) in run(&out_of_range, &twin_views) {
+        assert_eq!(got[..2], [0, 0], "{label}: raw-twin CBV overflow");
+    }
+    for (label, got) in run(&in_range, &twin_views) {
+        assert_eq!(got[..2], [177, 188], "{label}: raw-twin in-range control");
+    }
+}
+
 /// An upscaler counts its groups in a texture with atomics and sets the
 /// counter back with a store of one channel, 16 bits wide.
 #[test]
@@ -543,6 +618,137 @@ fn a_picked_buffer_is_read_at_its_raw_twin() {
                 [0, expected],
                 "{label}: twins from {first}, byte {at}"
             );
+        }
+    }
+}
+
+/// A per-lane vector load through a CBV must not wrap its second
+/// component back to byte zero, either through cbufferLoadLegacy or its raw
+/// twin. The vector offset is already at 0xFFFF_FFFC; the second dword would
+/// otherwise alias the first dword of the view.
+#[test]
+fn multi_dword_cbuffer_vector_load_does_not_wrap_component_offsets() {
+    let program = |offset: u32| {
+        let load = [
+            0xF408_0201, // s_load_dwordx4 s[8:11], s[2:3], 0: the CBV descriptor
+            0xFA00_0000,
+            0xBE8E_03FF, // s_mov_b32 s14, dynamic byte offset
+            offset,
+            0x7E06_020E, // v_mov_b32 v3, s14
+            0xE034_1000, // buffer_load_dwordx2 v[5:6], off, s[8:11], 0 offen
+            0x8002_0503,
+            0x7E08_0505, // v_readfirstlane_b32 s4, v5
+            0x7E0A_0506, // v_readfirstlane_b32 s5, v6
+        ];
+        [TABLE, &load, STORE].concat()
+    };
+    let (data, texel) = ([77u32, 88, 99, 111], [[0.0; 4]; 1]);
+    let views = [
+        View::Cbv(&data),
+        View::Texture(1, 1, &texel),
+        View::RawUav(2),
+    ];
+
+    super::shader::RAW_VIEWS_HERE.set(None);
+    let out_of_range =
+        build_with_kind(&program(0xFFFF_FFFC), (4, 0), ResourceType::Cbv).expect("translates");
+    let in_range = build_with_kind(&program(0), (4, 0), ResourceType::Cbv).expect("translates");
+    for (label, got) in run(&out_of_range, &views) {
+        assert_eq!(got[..2], [0, 0], "{label}: CBV component wrapped");
+    }
+    for (label, got) in run(&in_range, &views) {
+        assert_eq!(got[..2], [77, 88], "{label}: in-range CBV control");
+    }
+
+    // The host may also bind the CBV's bytes through its raw twin.
+    let raw = |data| View::Buffer {
+        data,
+        stride: Stride::Raw,
+    };
+    let twin_views = [
+        View::Cbv(&data),
+        View::Texture(1, 1, &texel),
+        View::Texture(1, 1, &texel),
+        View::Texture(1, 1, &texel),
+        raw(&data),
+        View::Texture(1, 1, &texel),
+        View::RawUav(2),
+    ];
+    super::shader::RAW_VIEWS_HERE.set(Some(4));
+    let out_of_range =
+        build_with_kind(&program(0xFFFF_FFFC), (4, 0), ResourceType::Cbv).expect("translates");
+    let in_range = build_with_kind(&program(0), (4, 0), ResourceType::Cbv).expect("translates");
+    super::shader::RAW_VIEWS_HERE.set(None);
+    for (label, got) in run(&out_of_range, &twin_views) {
+        assert_eq!(got[..2], [0, 0], "{label}: raw-twin component wrapped");
+    }
+    for (label, got) in run(&in_range, &twin_views) {
+        assert_eq!(got[..2], [77, 88], "{label}: in-range raw-twin control");
+    }
+}
+
+/// A scalar multi-dword load through a dynamically picked heap view must
+/// not wrap, both when the host supplies a raw twin and when it falls back
+/// to the constant-buffer view.
+#[test]
+fn picked_scalar_buffer_load_does_not_wrap_component_offsets() {
+    let program = |offset: u32| {
+        let words = [
+            0xBE86_0301, // s_mov_b32 s6, s1: resource heap
+            0xBE87_0380, // s_mov_b32 s7, 0
+            0xBE8C_03FF, // s_mov_b32 s12, 32: descriptor slot 1
+            32,
+            0xF408_0203, // s_load_dwordx4 s[8:11], s[6:7], s12 (heap buffer descriptor)
+            0x1800_0000,
+            0xBE8D_03FF, // s_mov_b32 s13, dynamic byte offset
+            offset,
+            0xF424_0104, // s_buffer_load_dwordx2 s[4:5], s[8:11], s13
+            0x1A00_0000,
+        ];
+        [TABLE, &words, STORE].concat()
+    };
+    let (title, twin, last, texel) = (
+        [1u32, 2, 3, 4],
+        [5u32, 6, 7, 8],
+        [9u32, 10, 11, 12],
+        [[0.0; 4]; 1],
+    );
+    let raw = |data| View::Buffer {
+        data,
+        stride: Stride::Raw,
+    };
+    let views = |twins: bool| {
+        let uav = |here: bool| {
+            if here {
+                View::RawUav(2)
+            } else {
+                View::Texture(1, 1, &texel)
+            }
+        };
+        [
+            View::Texture(1, 1, &texel),
+            View::Cbv(&title),
+            uav(!twins),
+            View::Texture(1, 1, &texel),
+            View::Texture(1, 1, &texel),
+            raw(&twin),
+            uav(twins),
+            raw(&last),
+        ]
+    };
+
+    for first in [0, 4] {
+        super::shader::RAW_VIEWS_HERE.set(Some(first));
+        let out_of_range = build(&program(0xFFFF_FFFC), (8, 0)).expect("translates");
+        let in_range = build(&program(0), (8, 0)).expect("translates");
+        super::shader::RAW_VIEWS_HERE.set(None);
+
+        for (label, got) in run(&out_of_range, &views(first != 0)) {
+            assert_eq!(got[..2], [0, 0], "{label}: raw_views={first}");
+        }
+        let want = if first == 0 { [1, 2] } else { [5, 6] };
+        for (label, got) in run(&in_range, &views(first != 0)) {
+            assert_eq!(got[..2], want, "{label}: raw_views={first}");
         }
     }
 }

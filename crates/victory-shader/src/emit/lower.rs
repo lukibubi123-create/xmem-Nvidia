@@ -4727,7 +4727,7 @@ impl<'a> Lower<'a> {
         let base = self.s.m.i32(VIEW_ADDRESSES);
         let byte = self.s.m.bin(c, Bin::Add, byte, base);
         let h = self.s.root_srv_handle(SLOT_STRIDES);
-        let words = self.raw_dwords(h, byte, 2);
+        let words = self.raw_dwords_unchecked(h, byte, 2);
         Ok(Some((words[0], words[1])))
     }
 
@@ -10131,7 +10131,20 @@ impl<'a> Lower<'a> {
     /// computes their offsets in 32-bit registers, and `x - 4` and `x` at
     /// `x = 0` are one dword out of the view and its first one, where one
     /// call from `x - 4` on would read both out of it.
-    fn raw_dwords(&mut self, h: V, addr: V, count: u32) -> Vec<V> {
+    /// For page-mapped title memory (40-bit carry handled by the caller),
+    /// a bounded slot-table lookup, or a single-dword read with no component
+    /// offset to advance.
+    fn raw_dwords_unchecked(&mut self, h: V, addr: V, count: u32) -> Vec<V> {
+        self.raw_dwords_inner(h, addr, count, false)
+    }
+
+    /// Vector load from an ordinary raw view. Its 32-bit byte offset must not
+    /// wrap as the components advance.
+    fn raw_dwords_raw_view(&mut self, h: V, addr: V, count: u32) -> Vec<V> {
+        self.raw_dwords_inner(h, addr, count, true)
+    }
+
+    fn raw_dwords_inner(&mut self, h: V, addr: V, count: u32, check_wrap: bool) -> Vec<V> {
         let c = self.cur;
         let (u, al) = (self.s.m.undef(self.s.t.i32), self.s.m.i32(4));
         let mut out = Vec::with_capacity(count as usize);
@@ -10158,12 +10171,29 @@ impl<'a> Lower<'a> {
             for k in 0..n {
                 let x = self.s.m.extract(c, r, k);
                 let mut x = self.as_int(x);
-                if let (Some(len), true) = (len, k > 0) {
+                let check_len = len.is_some() && k > 0;
+                let check_component_wrap = check_wrap && (first > 0 || k > 0);
+                if check_component_wrap || check_len {
+                    // Check against the original base, not merely start:
+                    // a later four-dword chunk can itself have wrapped.
                     let reach = self.s.m.i32(4 * k + 3);
                     let end = self.s.m.bin(c, Bin::Add, start, reach);
-                    let inside = self.s.m.cmp(c, pred::IULT, end, len);
-                    let zero = self.s.m.i32(0);
-                    x = self.s.m.select(c, inside, x, zero);
+                    let mut inside = if check_component_wrap {
+                        Some(self.s.m.cmp(c, pred::IUGE, end, addr))
+                    } else {
+                        None
+                    };
+                    if let Some(len) = len.filter(|_| k > 0) {
+                        let in_len = self.s.m.cmp(c, pred::IULT, end, len);
+                        inside = Some(match inside {
+                            Some(no_wrap) => self.s.m.bin(c, Bin::And, no_wrap, in_len),
+                            None => in_len,
+                        });
+                    }
+                    if let Some(inside) = inside {
+                        let zero = self.s.m.i32(0);
+                        x = self.s.m.select(c, inside, x, zero);
+                    }
                 }
                 out.push(x);
             }
@@ -10255,7 +10285,7 @@ impl<'a> Lower<'a> {
             let mut raw = Vec::new();
             let wide = Self::wide_loads();
             if wide {
-                let dwords = self.raw_dwords(h, addr, count);
+                let dwords = self.raw_dwords_raw_view(h, addr, count);
                 raw.extend(dwords.into_iter().map(|x| (x, zero)));
             }
             for k in 0..if wide { 0 } else { count } {
@@ -10265,11 +10295,10 @@ impl<'a> Lower<'a> {
                 // The console advances each dword's address without wrapping.
                 // A 32-bit add here would otherwise turn (for example)
                 // 0xFFFF_FFFC + 4 into byte zero and read the first record.
-                // Skip the host load entirely when this component's address
-                // overflows; selecting an out-of-range sentinel is not enough
-                // because a large raw view could legally contain that sentinel.
-                let inside = self.s.m.cmp(b, pred::IUGE, a, addr);
-                let at = self.begin_guarded((k > 0).then_some(inside));
+                // The load is read-only, so keep it branchless and mask its
+                // result on overflow. Never redirect to a magic out-of-range
+                // sentinel: a large raw view could legally contain that offset.
+                let inside = (k > 0).then(|| self.s.m.cmp(b, pred::IUGE, a, addr));
                 let mask = self.s.m.i8(1);
                 let (u, al) = (self.s.m.undef(self.s.t.i32), self.s.m.i32(4));
                 let r = self.s.op(
@@ -10281,8 +10310,10 @@ impl<'a> Lower<'a> {
                     &[h, a, u, mask, al],
                 );
                 let x = self.s.m.extract(self.cur, r, 0);
-                let x = self.as_int(x);
-                let x = self.end_guarded(at, &[(x, zero)])[0];
+                let mut x = self.as_int(x);
+                if let Some(inside) = inside {
+                    x = self.s.m.select(self.cur, inside, x, zero);
+                }
                 raw.push((x, zero));
             }
             let raw = self.end_guarded(at, &raw);
@@ -10298,7 +10329,7 @@ impl<'a> Lower<'a> {
             };
             let mut both = Vec::new();
             let dwords = if as_raw {
-                self.raw_dwords(h, addr, raw.len() as u32)
+                self.raw_dwords_raw_view(h, addr, raw.len() as u32)
             } else {
                 Vec::new()
             };
@@ -10313,11 +10344,13 @@ impl<'a> Lower<'a> {
                         // path when the host has no raw twins. The component
                         // address must not wrap: otherwise FFFFFFFC + 4
                         // aliases byte zero and returns the first dword.
-                        let inside = self.s.m.cmp(b, pred::IUGE, a, addr);
-                        let at = self.begin_guarded((k > 0).then_some(inside));
+                        let inside = (k > 0).then(|| self.s.m.cmp(b, pred::IUGE, a, addr));
                         let x = self.cbuffer_dword(h, a);
                         let zero = self.s.m.i32(0);
-                        self.end_guarded(at, &[(x, zero)])[0]
+                        match inside {
+                            Some(inside) => self.s.m.select(b, inside, x, zero),
+                            None => x,
+                        }
                     }
                 };
                 both.push((x, r));
@@ -10346,7 +10379,12 @@ impl<'a> Lower<'a> {
                 None => self.handle(site, src, false, (11, 0))?,
             };
             if count > 1 && Self::wide_loads() {
-                for (k, x) in self.raw_dwords(h, addr, count).into_iter().enumerate() {
+                let dwords = if root {
+                    self.raw_dwords_unchecked(h, addr, count)
+                } else {
+                    self.raw_dwords_raw_view(h, addr, count)
+                };
+                for (k, x) in dwords.into_iter().enumerate() {
                     self.write(inst, Reg::S(code + k as u8), x, None);
                 }
                 return Ok(());
@@ -10358,8 +10396,7 @@ impl<'a> Lower<'a> {
                 // This is the ordinary used-SRV route taken by scalar
                 // loads in the regression test (not the picked-view path).
                 // Do not let a later component wrap to byte zero.
-                let inside = self.s.m.cmp(c, pred::IUGE, a, addr);
-                let at = self.begin_guarded((k > 0).then_some(inside));
+                let inside = (k > 0).then(|| self.s.m.cmp(c, pred::IUGE, a, addr));
                 let a = self.at(h, a, 4);
                 let mask = self.s.m.i8(1);
                 let (u, al) = (self.s.m.undef(self.s.t.i32), self.s.m.i32(4));
@@ -10373,19 +10410,27 @@ impl<'a> Lower<'a> {
                 );
                 let x = self.s.m.extract(self.cur, r, 0);
                 let mut x = self.as_int(x);
+                if let Some(inside) = inside {
+                    let zero = self.s.m.i32(0);
+                    x = self.s.m.select(self.cur, inside, x, zero);
+                }
                 if size && root {
                     let (most, zero) = (self.s.m.i32(1 << 20), self.s.m.i32(0));
                     let sane = self.s.m.cmp(self.cur, pred::IULT, x, most);
                     x = self.s.m.select(self.cur, sane, x, zero);
                 }
-                let zero = self.s.m.i32(0);
-                let x = self.end_guarded(at, &[(x, zero)])[0];
                 self.write(inst, Reg::S(code + k as u8), x, None);
             }
             return Ok(());
         }
         if let Some(h) = self.constants_raw(site, src)? {
-            for (k, x) in self.raw_dwords(h, addr, count).into_iter().enumerate() {
+            let page_mapped = super::shader::records() != 0 && matches!(src, Source::Built { .. });
+            let words = if page_mapped {
+                self.raw_dwords_unchecked(h, addr, count)
+            } else {
+                self.raw_dwords_raw_view(h, addr, count)
+            };
+            for (k, x) in words.into_iter().enumerate() {
                 self.write(inst, Reg::S(code + k as u8), x, None);
             }
             return Ok(());
@@ -10402,30 +10447,39 @@ impl<'a> Lower<'a> {
         let mut rows: HashMap<u32, V> = HashMap::new();
         for k in 0..count {
             let x = match constant {
-                Some(base) => {
-                    let byte = base + 4 * k;
-                    let row = match rows.get(&(byte >> 4)) {
-                        Some(&r) => r,
-                        None => {
-                            let ri = self.s.m.i32(byte >> 4);
-                            let r = self.s.op(
-                                c,
-                                "cbufferLoadLegacy.i32",
-                                Attr::ReadOnly,
-                                self.s.t.cbuf_ret,
-                                59,
-                                &[h, ri],
-                            );
-                            rows.insert(byte >> 4, r);
-                            r
-                        }
-                    };
-                    self.s.m.extract(c, row, (byte >> 2) & 3)
-                }
+                Some(base) => match base.checked_add(4 * k) {
+                    Some(byte) => {
+                        let row = match rows.get(&(byte >> 4)) {
+                            Some(&r) => r,
+                            None => {
+                                let ri = self.s.m.i32(byte >> 4);
+                                let r = self.s.op(
+                                    c,
+                                    "cbufferLoadLegacy.i32",
+                                    Attr::ReadOnly,
+                                    self.s.t.cbuf_ret,
+                                    59,
+                                    &[h, ri],
+                                );
+                                rows.insert(byte >> 4, r);
+                                r
+                            }
+                        };
+                        self.s.m.extract(c, row, (byte >> 2) & 3)
+                    }
+                    None => self.s.m.i32(0),
+                },
                 None => {
                     let off = self.s.m.i32(4 * k);
                     let a = self.s.m.bin(c, Bin::Add, addr, off);
-                    self.cbuffer_dword(h, a)
+                    let b = self.cur;
+                    let inside = (k > 0).then(|| self.s.m.cmp(b, pred::IUGE, a, addr));
+                    let x = self.cbuffer_dword(h, a);
+                    let zero = self.s.m.i32(0);
+                    match inside {
+                        Some(inside) => self.s.m.select(b, inside, x, zero),
+                        None => x,
+                    }
                 }
             };
             self.write(inst, Reg::S(code + k as u8), x, None);
@@ -17545,8 +17599,18 @@ impl<'a> Lower<'a> {
                 let four = self.s.m.i32(4 * k);
                 let a = self.s.m.bin(c, Bin::Add, byte, four);
                 let x = match raw {
-                    Some(_) => self.raw_dwords(h, a, 1)[0],
+                    Some(_) => self.raw_dwords_unchecked(h, a, 1)[0],
                     None => self.cbuffer_dword(h, a),
+                };
+                // This helper reads one dword, but a already includes the
+                // vector component offset. Keep that increment from
+                // wrapping back to the beginning of the CBV/raw twin.
+                let x = if k > 0 {
+                    let inside = self.s.m.cmp(self.cur, pred::IUGE, a, byte);
+                    let zero = self.s.m.i32(0);
+                    self.s.m.select(self.cur, inside, x, zero)
+                } else {
+                    x
                 };
                 self.write(inst, Reg::V(reg + k as u8), x, guard);
             }
