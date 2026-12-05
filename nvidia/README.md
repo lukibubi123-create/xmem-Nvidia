@@ -73,6 +73,28 @@ part (counted as `split`/`unaligned` in the layer's log line).
 
 ## Shaders and pipelines
 
+## Multi-dword scalar raw-buffer offsets
+
+A scalar load such as `s_buffer_load_dwordx2` forms the address of each
+component by adding 4-byte increments to its base byte offset. Those additions
+must not wrap in 32-bit arithmetic: at `0xFFFFFFFC`, the second component
+would otherwise alias byte offset zero.
+
+PR #33 guards the component-address additions in both the raw SRV/picked-view
+and raw constant-buffer scalar lowering routes. Later components are loaded
+only when the computed address has not wrapped below the base; otherwise the
+result is zero. The regression test
+`multi_dword_scalar_buffer_load_does_not_wrap_component_offsets` uses a tiny
+raw SRV with a sentinel at byte zero and checks both the wrapping case and an
+in-range control. PR #33 was merged after green CI (2026-12-05).
+
+This regression directly exercises the raw SRV scalar route; the corresponding
+constant-buffer guard is not independently covered by that test. The separate
+`raw_dwords` / `WIDE` vector path and 40-bit title-memory page-mapped paths
+remain distinct coverage items. CI translation tests do not establish runtime
+behavior on Proton, the project's vkd3d-proton fork, or the Linux NVIDIA driver.
+See [the investigation record](../docs/raw-buffer-offset-overflow.md).
+
 ## Large structured-buffer offsets
 
 Structured-buffer reads are served through raw host views on the NVIDIA
