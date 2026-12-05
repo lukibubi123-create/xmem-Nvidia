@@ -317,3 +317,33 @@ Die zuvor als fehlgeschlagen notierte `jobs::tests::a_panicking_job_reaches_the_
 `test jobs::tests::a_panicking_job_reaches_the_caller ... ok`
 
 Der Test gehört daher **nicht** zur tatsächlichen Fehlerliste dieses CI-Laufs. Die Panikmeldungen sind erwartetes Testverhalten. Frühere Notizen, die ihn als fehlgeschlagen aufführen, sind hiermit korrigiert.
+
+
+## Pipeline-Tests: Cache-Writer wird im Test nicht eingerichtet (2026-12-05)
+
+Betroffen:
+- `pipeline::host::tests::a_mesh_pipeline_loads_from_the_library` (`pipeline/host.rs:1410`)
+- `pipeline::host::tests::depth_bounds_pipeline_loads_and_filters_draws` (`pipeline/host.rs:1550`)
+
+Beide Tests:
+1. Erzeugen eine Pipeline mit einem Namen.
+2. Lesen den Zähler `library::LOADED`.
+3. Erzeugen dieselbe Pipeline erneut.
+4. Erwarten, dass `LOADED` gestiegen ist, also die zweite Erstellung aus der Pipeline-Library geladen wurde.
+
+Der Produktionspfad speichert neu erzeugte Pipelines jedoch nicht synchron. `library::pipeline()` schickt `Write::Store` an den Hintergrund-Writer. Dieser Writer wird in `writer()` nur angelegt, wenn `DIR.get()` gesetzt ist. `DIR` wird ausschließlich über `use_pipeline_cache(dir)` gesetzt. Ohne gesetztes Verzeichnis liefert `writer()` sofort `None`; dann wird die erzeugte Pipeline nicht in die Library geschrieben. Der nächste Aufruf kann sie folglich nicht laden und `LOADED` bleibt unverändert.
+
+Die beiden Tests rufen in ihrem Setup kein `use_pipeline_cache(dir)` auf und stellen auch kein temporäres Cache-Verzeichnis bereit. Sie testen damit einen Load-Pfad, ohne den zugehörigen Store-Pfad zu aktivieren. Das erklärt die beiden fehlgeschlagenen `LOADED > loaded`-Assertions.
+
+### Klassifikation
+
+**Test-Fixture-/Setup-Fehler, sehr wahrscheinlich deterministisch**, sofern nicht ein anderer Test zuvor global `use_pipeline_cache` gesetzt hat. Die Pipeline-Erzeugung selbst gelingt (beide `.expect(...)`-Aufrufe passieren); fehlgeschlagen ist allein die Annahme, dass die zweite Erzeugung aus einer persistenten/intern gespeicherten Library geladen werden muss.
+
+### Geeignete Korrektur – noch nicht umgesetzt
+
+- Für diese Tests ein dediziertes temporäres Pipeline-Cache-Verzeichnis vor dem ersten Zugriff auf `library()` einrichten und sicherstellen, dass der asynchrone Store abgeschlossen ist, bevor der zweite Load erwartet wird; oder
+- den Load-/Store-Mechanismus isoliert mit einer explizit initialisierten Test-Library testen.
+
+Da `DIR` und `LIBRARY` globale `OnceLock`s sind, muss das Test-Setup die Initialisierungsreihenfolge und Parallelität berücksichtigen. Ein bloßes kurzes Sleep wäre keine robuste Lösung.
+
+Das ist kein nachgewiesener Shader-, Mesh-Shader-, Depth-Bounds- oder NVIDIA-Treiberfehler.
