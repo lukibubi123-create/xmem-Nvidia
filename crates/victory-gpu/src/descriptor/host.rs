@@ -1425,6 +1425,16 @@ fn twinned(view: &View) -> bool {
 /// The buffer the view at `start` is made on: `shadow`, the one its buffer
 /// has, or the same memory from further in where the view is off that one's
 /// elements ([`off_elements`]).
+fn view_alignment((stride, raw, format): (u32, bool, u32)) -> Option<u64> {
+    if raw {
+        Some(RAW_ALIGN)
+    } else if stride > 0 {
+        Some(u64::from(stride))
+    } else {
+        crate::resource::element(format).map(|(bytes, _)| bytes)
+    }
+}
+
 fn view_home(
     shadow: std::sync::Arc<crate::shadow::Shadow>,
     start: u64,
@@ -3822,6 +3832,19 @@ pub(crate) fn half_format(format: u32) -> Option<u32> {
     }
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum TwinKind {
+    Half(u32),
+    Raw,
+}
+
+/// Which alternate descriptor a buffer slot needs: preserve the integer
+/// half-format view where the shader uses 16-bit typed access; otherwise
+/// make the raw view used by byte-address loads.
+fn twin_kind(format: u32) -> TwinKind {
+    half_format(format).map_or(TwinKind::Raw, TwinKind::Half)
+}
+
 fn uav_desc(words: &[u32; 10]) -> D3D12_UNORDERED_ACCESS_VIEW_DESC {
     let mut words = *words;
     words[0] = crate::resource::pc_format(words[0]);
@@ -3958,18 +3981,18 @@ pub(crate) fn buffer_copy(
         && address - base < width.max(1)
         && let Some(shadow) = crate::shadow::find(base, width)
     {
-        return Some((
-            view_home(shadow, address, view_elements(view)?),
-            address,
-            len,
-        ));
+        let kind = view_elements(view)?;
+        let alignment = view_alignment(kind)?;
+        let home = view_home(shadow, address, kind);
+        let shadow = crate::shadow::for_view(home, address, len, alignment)?;
+        return Some((shadow, address, len));
     }
     let shadow = crate::shadow::find(address, len)?;
-    Some((
-        view_home(shadow, address, view_elements(view)?),
-        address,
-        len,
-    ))
+    let kind = view_elements(view)?;
+    let alignment = view_alignment(kind)?;
+    let home = view_home(shadow, address, kind);
+    let shadow = crate::shadow::for_view(home, address, len, alignment)?;
+    Some((shadow, address, len))
 }
 
 /// [`buffer_range`] of an unordered access view of memory at `base`.
@@ -4290,7 +4313,10 @@ fn buffer_srv(
         own.Flags.0 & D3D12_BUFFER_SRV_FLAG_RAW.0 != 0,
         desc.Format.0 as u32,
     );
+    let alignment = view_alignment(kind)?;
+    let view_len = u64::from(own.NumElements).checked_mul(unit)?;
     let home = view_home(shadow.clone(), start, kind);
+    let home = crate::shadow::for_view(home, start, view_len, alignment)?;
     if !std::sync::Arc::ptr_eq(&home, &shadow) {
         // Its own bytes: it begins where they do.
         offset = if home.in_place() {
@@ -4371,39 +4397,42 @@ fn buffer_srv(
             .CreateShaderResourceView(&shadow.buffer, Some(&desc), at)
     };
     if let Some(twin) = twin {
-        if let Some(format) = half_format(desc.Format.0 as u32) {
-            desc.Format = DXGI_FORMAT(format as i32);
-        }
-        // SAFETY: a live buffer and a slot of our heap.
-        unsafe {
-            host.device
-                .CreateShaderResourceView(&shadow.buffer, Some(&desc), twin)
-        };
-    } else if let Some(twin) = twin {
-        let window = twin_window(desc.Format, first, count, stride, raw, width);
-        if let Some((first, count, by)) = window {
-            desc.Format = DXGI_FORMAT_R32_TYPELESS;
-            desc.Anonymous.Buffer = D3D12_BUFFER_SRV {
-                FirstElement: first,
-                NumElements: count,
-                StructureByteStride: 0,
-                Flags: D3D12_BUFFER_SRV_FLAG_RAW,
-            };
-            // SAFETY: a live buffer and a slot of our heap.
-            let start = unsafe {
-                host.device
-                    .CreateShaderResourceView(&shadow.buffer, Some(&desc), twin);
-                shadow.buffer.GetGPUVirtualAddress() + first * 4
-            };
-            if by > 0
-                && !(staged(false, 1).is_some_and(|s| s.ptr == twin.ptr)
-                    && move_raw(twin, start, count.saturating_mul(4), by))
-            {
-                TWINS[2].fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                null_buffer_view(twin);
+        match twin_kind(desc.Format.0 as u32) {
+            TwinKind::Half(format) => {
+                desc.Format = DXGI_FORMAT(format as i32);
+                // SAFETY: a live buffer and a slot of our heap.
+                unsafe {
+                    host.device
+                        .CreateShaderResourceView(&shadow.buffer, Some(&desc), twin)
+                };
             }
-        } else {
-            null_buffer_view(twin);
+            TwinKind::Raw => {
+                let window = twin_window(desc.Format, first, count, stride, raw, width);
+                if let Some((first, count, by)) = window {
+                    desc.Format = DXGI_FORMAT_R32_TYPELESS;
+                    desc.Anonymous.Buffer = D3D12_BUFFER_SRV {
+                        FirstElement: first,
+                        NumElements: count,
+                        StructureByteStride: 0,
+                        Flags: D3D12_BUFFER_SRV_FLAG_RAW,
+                    };
+                    // SAFETY: a live buffer and a slot of our heap.
+                    let start = unsafe {
+                        host.device
+                            .CreateShaderResourceView(&shadow.buffer, Some(&desc), twin);
+                        shadow.buffer.GetGPUVirtualAddress() + first * 4
+                    };
+                    if by > 0
+                        && !(staged(false, 1).is_some_and(|s| s.ptr == twin.ptr)
+                            && move_raw(twin, start, count.saturating_mul(4), by))
+                    {
+                        TWINS[2].fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                        null_buffer_view(twin);
+                    }
+                } else {
+                    null_buffer_view(twin);
+                }
+            }
         }
     }
     Some(Some(shadow.buffer.clone()))
@@ -4444,7 +4473,10 @@ fn buffer_uav(
         own.Flags.0 & D3D12_BUFFER_UAV_FLAG_RAW.0 != 0,
         desc.Format.0 as u32,
     );
+    let alignment = view_alignment(kind)?;
+    let view_len = u64::from(own.NumElements).checked_mul(unit)?;
     let home = view_home(shadow.clone(), start, kind);
+    let home = crate::shadow::for_view(home, start, view_len, alignment)?;
     let mut address = address;
     if !std::sync::Arc::ptr_eq(&home, &shadow) {
         // Its own bytes: it begins where they do.
@@ -4535,48 +4567,51 @@ fn buffer_uav(
         )
     };
     if let Some(twin) = twin {
-        if let Some(format) = half_format(desc.Format.0 as u32) {
-            desc.Format = DXGI_FORMAT(format as i32);
-        }
-        // SAFETY: a live buffer and a slot of our heap.
-        unsafe {
-            host.device.CreateUnorderedAccessView(
-                &shadow.buffer,
-                None::<&ID3D12Resource>,
-                Some(&desc),
-                twin,
-            )
-        };
-    } else if let Some(twin) = twin {
-        let window = twin_window(desc.Format, first, count, stride, raw, width);
-        if let Some((first, count, by)) = window {
-            desc.Format = DXGI_FORMAT_R32_TYPELESS;
-            desc.Anonymous.Buffer = D3D12_BUFFER_UAV {
-                FirstElement: first,
-                NumElements: count,
-                StructureByteStride: 0,
-                CounterOffsetInBytes: 0,
-                Flags: D3D12_BUFFER_UAV_FLAG_RAW,
-            };
-            // SAFETY: a live buffer and a slot of our heap.
-            let start = unsafe {
-                host.device.CreateUnorderedAccessView(
-                    &shadow.buffer,
-                    None::<&ID3D12Resource>,
-                    Some(&desc),
-                    twin,
-                );
-                shadow.buffer.GetGPUVirtualAddress() + first * 4
-            };
-            if by > 0
-                && !(staged(false, 1).is_some_and(|s| s.ptr == twin.ptr)
-                    && move_raw(twin, start, count.saturating_mul(4), by))
-            {
-                TWINS[2].fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                null_buffer_view(twin);
+        match twin_kind(desc.Format.0 as u32) {
+            TwinKind::Half(format) => {
+                desc.Format = DXGI_FORMAT(format as i32);
+                // SAFETY: a live buffer and a slot of our heap.
+                unsafe {
+                    host.device.CreateUnorderedAccessView(
+                        &shadow.buffer,
+                        None::<&ID3D12Resource>,
+                        Some(&desc),
+                        twin,
+                    )
+                };
             }
-        } else {
-            null_buffer_view(twin);
+            TwinKind::Raw => {
+                let window = twin_window(desc.Format, first, count, stride, raw, width);
+                if let Some((first, count, by)) = window {
+                    desc.Format = DXGI_FORMAT_R32_TYPELESS;
+                    desc.Anonymous.Buffer = D3D12_BUFFER_UAV {
+                        FirstElement: first,
+                        NumElements: count,
+                        StructureByteStride: 0,
+                        CounterOffsetInBytes: 0,
+                        Flags: D3D12_BUFFER_UAV_FLAG_RAW,
+                    };
+                    // SAFETY: a live buffer and a slot of our heap.
+                    let start = unsafe {
+                        host.device.CreateUnorderedAccessView(
+                            &shadow.buffer,
+                            None::<&ID3D12Resource>,
+                            Some(&desc),
+                            twin,
+                        );
+                        shadow.buffer.GetGPUVirtualAddress() + first * 4
+                    };
+                    if by > 0
+                        && !(staged(false, 1).is_some_and(|s| s.ptr == twin.ptr)
+                            && move_raw(twin, start, count.saturating_mul(4), by))
+                    {
+                        TWINS[2].fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                        null_buffer_view(twin);
+                    }
+                } else {
+                    null_buffer_view(twin);
+                }
+            }
         }
     }
     Some(Some(shadow.buffer.clone()))
@@ -5808,6 +5843,17 @@ mod tests {
         assert_eq!(twin_window(u32s, 1, 10, 0, false, 4), None);
     }
 
+    #[test]
+    fn buffer_twins_choose_the_raw_path_unless_a_half_format_is_needed() {
+        assert_eq!(twin_kind(10), TwinKind::Half(12));
+        assert_eq!(twin_kind(14), TwinKind::Half(12));
+        assert_eq!(twin_kind(34), TwinKind::Half(36));
+        assert_eq!(twin_kind(54), TwinKind::Half(57));
+        assert_eq!(twin_kind(42), TwinKind::Raw);
+        assert_eq!(twin_kind(57), TwinKind::Raw);
+        assert_eq!(twin_kind(DXGI_FORMAT_UNKNOWN.0 as u32), TwinKind::Raw);
+    }
+
     /// What a slot is made as is made beside the heap and copied in whole: the
     /// slot's descriptor is the one the view has, and each thread makes its
     /// own.
@@ -6382,3 +6428,18 @@ mod tests {
         assert_eq!(heap.dynamic(2), None);
     }
 }
+
+
+/// The alignment selected for a host buffer view is the API's raw alignment
+/// for raw views, and the element/stride alignment for other views.
+#[cfg(test)]
+mod view_alignment_tests {
+    use super::{RAW_ALIGN, view_alignment};
+
+    #[test]
+    fn raw_views_use_the_d3d12_sixteen_byte_alignment() {
+        assert_eq!(view_alignment((0, true, 0)), Some(RAW_ALIGN));
+        assert_eq!(view_alignment((12, false, 0)), Some(12));
+    }
+}
+
