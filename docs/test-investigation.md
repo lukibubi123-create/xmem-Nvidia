@@ -273,3 +273,38 @@ Der NVIDIA-Fork hat diese Testaktualisierung nicht übernommen, obwohl er die zu
 Der vierte Upstream-Fehler `descriptor::tests::views_die_with_their_resource` ist separat: Der ursprüngliche Test verwendet einen künstlichen, ungültigen COM-Resource-Pointer. Unter Windows führt der Recording-Pfad zur Dereferenzierung und Access Violation. Der bereits genehmigte Feature-Branch-Fix ersetzt diesen Pointer durch ein echtes Test-Resource-Objekt; der isolierte Test bestand danach. Das ist ein Test-Fixture-Fehler, nicht Raw-Alignment.
 
 Damit sind die vier Descriptor-Fehler aus dem Upstream-Baseline-Log klassifiziert: drei veraltete Alignment-Erwartungen, ein veralteter Queue-Zeitablauf-Test. Der Prozessabsturz im Resource-Lifetime-Test ist ein fünfter, separater Fixture-Fehler. Es ist noch keine Aussage darüber getroffen, ob die NVIDIA-Laufzeit selbst alle betreffenden Pfade korrekt ausführt.
+
+
+## Nächster Fehlercluster: die beiden Indirect-Tests (2026-12-05)
+
+Betroffen:
+- `indirect::tests::host_list_reuses_and_grows_scratch_across_submissions` (`indirect.rs:2809`)
+- `indirect::tests::host_list_window_executions_need_no_barrier_of_their_own` (`indirect.rs:3231`)
+
+### Beobachteter Fehler
+
+Beide Tests erhalten von `HostList::indirect_state(...)` den Wert `D3D12_RESOURCE_STATE_COMMON (0)`, erwarten aber `D3D12_RESOURCE_STATE_INDIRECT_ARGUMENT (512)`.
+
+### Ursache im Produktionscode
+
+`indirect::around()` wählt zwischen zwei Synchronisationsmodellen:
+- Wenn `list.list.precise()` einen Enhanced-Barrier-Command-List-Zugriff liefert, wird `Around::Named` verwendet. Der Clamp zeichnet benannte Enhanced Barriers auf. In diesem Pfad ruft `clamp_into()` absichtlich **nicht** `list.indirect_readable(dst)` auf.
+- Andernfalls wird `Around::States` verwendet. Der Code zeichnet klassische Resource-State-Transitions auf und markiert danach den Scratch-Buffer als `INDIRECT_ARGUMENT`.
+
+`HostList::indirect_state()` ist ausdrücklich nur der klassische Software-State-Tracker: Er gibt `INDIRECT_ARGUMENT` zurück, wenn `indirect_readable` für genau diesen Buffer gesetzt wurde, sonst `COMMON`. Im Enhanced-Barrier-Pfad bleibt er daher erwartungsgemäß bei `COMMON`; die Synchronisation wird über benannte Barriers beschrieben und nicht über diesen Legacy-State-Tracker.
+
+### Was die CI-Ausgabe beweist
+
+Die beiden Assertions schlagen mit `COMMON` statt `INDIRECT_ARGUMENT` fehl. Da `bound()`/ `bound_ahead()` erfolgreich einen Scratch-Buffer zurückgeben und der Tracker nur im klassischen `Around::States`-Pfad auf `INDIRECT_ARGUMENT` gesetzt wird, ist das ein starker direkter Hinweis, dass die Windows-CI den Enhanced-Barrier-Pfad ausgeführt hat. Die Logs geben den Feature-Support nicht separat aus; die Schlussfolgerung folgt aus der Verzweigung und dem beobachteten Tracker-Wert.
+
+Die Assertion prüft somit nicht die tatsächliche GPU-Synchronisation, sondern nimmt fälschlich an, dass immer der klassische State-Tracking-Pfad aktiv ist. Die Tests müssen den gewählten Synchronisationsmodus berücksichtigen. Ihre späteren GPU-Ausführungs- und Ergebnisprüfungen bleiben wichtig und dürfen nicht entfernt werden.
+
+### Vorläufige Klassifikation
+
+**Testannahme nicht portabel über beide Barrier-Modelle hinweg.** Der Fehler ist derzeit kein Beleg für einen fehlenden Barrier, einen fehlerhaften Scratch-Buffer oder einen NVIDIA-Raw-Offset-Bug. Die passende Testkorrektur sollte den erwarteten Tracker-Wert vom tatsächlich verwendeten Modus abhängig machen und weiterhin die Ausführungsergebnisse sowie Debug-Layer-Meldungen prüfen.
+
+### Noch offen
+
+- Prüfen, wie der Test unter Wine/vkd3d-proton/NVIDIA den Enhanced-Barrier-Support meldet und welchen Pfad er dort tatsächlich nimmt.
+- Einen kleinen gezielten Test ergänzen oder die bestehende Testassertion so formulieren, dass beide Modi korrekt geprüft werden.
+- Keine Änderung am Feature-Branch vornehmen, bis die erwartete Testsemantik und der Runtime-Pfad bestätigt sind.
