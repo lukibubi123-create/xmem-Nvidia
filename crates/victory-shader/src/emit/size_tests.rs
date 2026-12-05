@@ -629,7 +629,7 @@ fn picked_scalar_buffer_load_does_not_wrap_component_offsets() {
             0xBE87_0380, // s_mov_b32 s7, 0
             0xBE8C_03FF, // s_mov_b32 s12, 32: descriptor slot 1
             32,
-            0xF408_0203, // s_load_dwordx4 s[8:11], s[6:7], s12
+            0xF40C_0203, // s_load_dwordx8 s[8:15], s[6:7], s12 (heap descriptor)
             0x1800_0000,
             0xBE8D_03FF, // s_mov_b32 s13, dynamic byte offset
             offset,
