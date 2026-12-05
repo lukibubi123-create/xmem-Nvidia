@@ -3579,16 +3579,34 @@ mod tests {
     /// copied.
     #[test]
     fn the_rest_of_the_one_asking_has_a_number_of_its_own() {
-        // SAFETY: a fresh write-watched allocation, freed at the end.
-        let p = unsafe {
-            VirtualAlloc(
-                std::ptr::null(),
-                4 * PAGE,
-                MEM_RESERVE | MEM_COMMIT | MEM_WRITE_WATCH,
-                PAGE_READWRITE,
-            )
-        } as usize;
-        assert_ne!(p, 0);
+        // This is CPU-only test memory: GetWriteWatch observes ordinary
+        // process writes here. Keep it outside the title/GPU address space;
+        // it must not depend on Unified Memory or BAR/ReBAR visibility.
+        // VirtualAlloc treats a non-null address as the exact requested base,
+        // so try a few allocation-granularity-aligned addresses above SPACE.
+        let p = (1..=16)
+            .map(|n| n * (1usize << 40))
+            .find_map(|address| {
+                // SAFETY: a fresh write-watched allocation, freed below.
+                let allocation = unsafe {
+                    VirtualAlloc(
+                        address as *const _,
+                        4 * PAGE,
+                        MEM_RESERVE | MEM_COMMIT | MEM_WRITE_WATCH,
+                        PAGE_READWRITE,
+                    )
+                } as usize;
+                (allocation != 0).then_some(allocation)
+            })
+            .expect("could not reserve CPU-only write-watch test memory outside the title address space");
+        assert!(
+            p >= crate::um::SPACE.1 && p + 4 * PAGE > p,
+            "write-watch test allocation {p:#x} is not outside the title address space"
+        );
+        assert!(
+            !crate::um::blind(p, p + 4 * PAGE),
+            "write-watch test allocation {p:#x} overlaps a GPU-shown address"
+        );
         // One range: `ask_ahead` leaves it.
         let ranges = [(p, p + 4 * PAGE)];
         ask_ahead(&ranges);
