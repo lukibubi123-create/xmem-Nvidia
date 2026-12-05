@@ -455,6 +455,35 @@ fn multi_dword_cbuffer_load_does_not_wrap_component_offsets() {
     for (label, got) in run(&shader, &views) {
         assert_eq!(got[..2], [77, 88], "{label}: in-range control");
     }
+
+    // With raw twins enabled, a table CBV is read through its raw twin and
+    // therefore uses raw_dwords rather than cbufferLoadLegacy.
+    let twin = [177u32, 188, 199, 211];
+    let raw = |data| View::Buffer {
+        data,
+        stride: Stride::Raw,
+    };
+    let other = || View::Texture(1, 1, &texel);
+    let twin_views = [
+        raw(&data),
+        other(),
+        other(),
+        other(),
+        raw(&twin),
+        other(),
+        View::RawUav(2),
+    ];
+    super::shader::RAW_VIEWS_HERE.set(Some(4));
+    let out_of_range =
+        build_with_kind(&program(0xFFFF_FFFC), (4, 0), ResourceType::Cbv).expect("translates");
+    let in_range = build_with_kind(&program(0), (4, 0), ResourceType::Cbv).expect("translates");
+    super::shader::RAW_VIEWS_HERE.set(None);
+    for (label, got) in run(&out_of_range, &twin_views) {
+        assert_eq!(got[..2], [0, 0], "{label}: raw-twin CBV overflow");
+    }
+    for (label, got) in run(&in_range, &twin_views) {
+        assert_eq!(got[..2], [177, 188], "{label}: raw-twin in-range control");
+    }
 }
 
 /// An upscaler counts its groups in a texture with atomics and sets the
