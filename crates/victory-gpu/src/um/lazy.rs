@@ -736,6 +736,12 @@ pub(super) fn pool_closing(id: usize) -> Closed {
 }
 
 pub fn warm_pool(id: u32) {
+    // Disabled by default: touching the full pool defeats lazy page residency.
+    if std::env::var_os("VICTORY_UM_WARM_POOL").as_deref()
+        != Some(std::ffi::OsStr::new("1"))
+    {
+        return;
+    }
     const STEP: usize = 256;
     static TURN: AtomicU64 = AtomicU64::new(1);
     let id = id as usize;
