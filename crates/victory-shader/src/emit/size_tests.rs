@@ -355,7 +355,7 @@ fn large_structured_indices_do_not_wrap_into_the_buffer() {
     for shift in [21u32, 22] {
         let load = [
             0x7E06_02C0, // v_mov_b32 v3, 64
-            0x3406_0380 | (0x80 + shift), // v_lshlrev_b32 v3, shift, v3
+            0x3406_0600 | (0x80 + shift), // v_lshlrev_b32 v3, shift, v3
             0xE030_2000, // buffer_load_dword v5, v3, s[8:11], 0 idxen
             0x8002_0503,
             0x7E0A_0505, // v_readfirstlane_b32 s5, v5
