@@ -2557,7 +2557,7 @@ impl HostHeap {
             let old = view_at(shown as u32, (shown >> 32) as u32);
             let kept = old.is_some_and(|old| match kin(&old, &view) {
                 Kin::Same => true,
-                kin => crate::resource::room_lately() && kin.kept(KEEP_SHOWN),
+                kin => shown_kept_by_room() && kin.kept(KEEP_SHOWN),
             });
             let own = std::ptr::from_ref(self) as usize;
             // (`VICTORY_NO_NEUTRAL`: a slot that shows the tiny copy of this
@@ -3238,7 +3238,7 @@ impl HostHeap {
         };
         let kin = kin(&old, &new);
         if !is_texture_view(&old)
-            || !(kin == Kin::Same || crate::resource::room_lately() && kin.kept(KEEP_SHOWN))
+            || !(kin == Kin::Same || shown_kept_by_room() && kin.kept(KEEP_SHOWN))
         {
             return false;
         }
@@ -3564,7 +3564,7 @@ impl HostHeap {
                 // And of another texture that can stand for it: black, then
                 // grey for a frame or two is what popped.
                 if is_texture_view(&old) {
-                    let kept = crate::resource::room_lately() && kin.kept(KEEP_SHOWN);
+                    let kept = shown_kept_by_room() && kin.kept(KEEP_SHOWN);
                     rewritten(kin, kept);
                     if kept {
                         drop(held);
@@ -3597,7 +3597,7 @@ impl HostHeap {
                 let old = view_at(shown as u32, (shown >> 32) as u32);
                 let kept = old.is_some_and(|old| match kin(&old, &view) {
                     Kin::Same => true,
-                    kin => crate::resource::room_lately() && kin.kept(KEEP_SHOWN),
+                    kin => shown_kept_by_room() && kin.kept(KEEP_SHOWN),
                 });
                 if shown == 0 || !kept {
                     #[cfg(feature = "diagnostics")]
@@ -5186,6 +5186,25 @@ fn kin(old: &View, new: &View) -> Kin {
 /// same kind in another place or size (2 would be any of the same dimension;
 /// with 0 it reads as zeros, then as the neutral texture).
 const KEEP_SHOWN: u8 = 1;
+
+/// Whether the room on the card lets a waiting slot go on showing its
+/// texture's other copy ([`KEEP_SHOWN`]) until the new one is shown. With
+/// `VICTORY_KEEP_SHOWN=1` (off) always, whatever the room: the slot then
+/// shows the old copy instead of the neutral texture for the wait (after
+/// upstream #503, YaBulochka, measured there on an 8 GB card: 79-86 % of
+/// the slots shown after their upload were neutral meanwhile, 55 % with it).
+/// Else only while [`crate::resource::room_lately`] says there is room.
+fn shown_kept_by_room() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    let always = *ON.get_or_init(|| {
+        let on = std::env::var_os("VICTORY_KEEP_SHOWN").is_some_and(|v| v == "1");
+        if on {
+            tracing::info!("texture slots: a waiting slot keeps showing its texture's other copy, whatever the room (VICTORY_KEEP_SHOWN)");
+        }
+        on
+    });
+    always || crate::resource::room_lately()
+}
 
 /// Slots that showed a texture and were written with a view of another,
 /// since the start, by [`Kin`] (moved, sized, other, none), and those of

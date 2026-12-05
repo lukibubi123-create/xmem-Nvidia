@@ -33,8 +33,11 @@ pub mod prepare;
 #[cfg(all(windows, feature = "diagnostics"))]
 mod profile;
 pub(crate) mod publish;
+pub mod range_allocator;
 pub mod resolution;
 pub mod resolve;
+pub mod stream_budget;
+pub mod texture_detail;
 #[cfg(windows)]
 mod stacks;
 #[cfg(windows)]

@@ -101,7 +101,7 @@ fi
 avail=$(awk '/MemAvailable/{print int($2/1024)}' /proc/meminfo)
 kept=$(sudo -n cat /sys/kernel/debug/ttm/page_pool 2>/dev/null | awk '/^total/{for(i=1;i<NF;i++) if($(i+1)=="of"){print int($i/256); exit}}')
 avail=$((avail+${kept:-0}))
-cap=$((avail-${KEEP_FREE:-8192}))
+cap=$((avail - (${KEEP_FREE:-8192})))
 if (( cap < 2048 )); then
   if [ "$mode" != play ]; then echo "not enough free memory: $avail MiB available"; exit 1; fi
   cap=2048

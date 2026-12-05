@@ -1044,6 +1044,117 @@ fn texture_blocks_most() -> u64 {
     })
 }
 
+/// Whether the most blocks of textures come down while the card is past its
+/// budget (`VICTORY_POOL_SHRINK=1`, off). The driver's own use of the card can
+/// grow by 512 MB in one step while the world plays (the prison replay, 6 runs
+/// of 46 on 2026-12-03/04); nothing of ours went back then (no block ever
+/// empties) and once the frame rate fell to 3 a second. With the switch the
+/// most blocks come down by what is past the budget, the sweep waits out that
+/// many and moves the textures in use out of them (as `VICTORY_POOL_MOVE`), and
+/// the blocks come back one at a time after a quiet minute ([`shrink_step`]).
+pub(crate) fn shrink_on() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = std::env::var_os("VICTORY_POOL_SHRINK").is_some_and(|v| v == "1");
+        if on {
+            tracing::info!("texture blocks: fewer while the card is past its budget (VICTORY_POOL_SHRINK)");
+        }
+        on
+    })
+}
+
+/// How many blocks the most is down by now ([`shrink_step`]).
+static LOWERED: AtomicU64 = AtomicU64::new(0);
+
+/// What [`shrink_step`] keeps between looks.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Shrink {
+    /// Blocks the most is down by.
+    pub(crate) lowered: u64,
+    /// Since when the card has been past [`SHRINK_OVER`] % of its budget.
+    over_since: Option<u64>,
+    /// Since when it has been below [`SHRINK_CALM`] %.
+    calm_since: Option<u64>,
+}
+
+/// Past this share of the budget for [`SHRINK_OVER_MS`], the most comes down.
+/// (Not lower: the prison replay ran at 96-98 % for minutes with nothing wrong;
+/// the fall to 3 frames a second came at 99.8 %.)
+const SHRINK_OVER: u64 = 99;
+const SHRINK_OVER_MS: u64 = 5_000;
+/// The share the most comes down to, and below which it may come back.
+const SHRINK_TO: u64 = 97;
+const SHRINK_CALM: u64 = 95;
+const SHRINK_CALM_MS: u64 = 60_000;
+
+/// One look at the card (`budget`, `used`, bytes) at `now` (ms): past
+/// [`SHRINK_OVER`] % for [`SHRINK_OVER_MS`], the most comes down by the blocks
+/// that are past [`SHRINK_TO`] % (one at least), again every
+/// [`SHRINK_OVER_MS`] while it stays there, by `most_down` blocks at most;
+/// below [`SHRINK_CALM`] % for [`SHRINK_CALM_MS`], one block comes back, and one
+/// more after every further quiet stretch. Between the two nothing changes.
+pub(crate) fn shrink_step(s: Shrink, budget: u64, used: u64, now: u64, most_down: u64) -> Shrink {
+    if budget == 0 {
+        return s;
+    }
+    let share = |percent: u64| u128::from(budget) * u128::from(percent);
+    let used100 = u128::from(used) * 100;
+    if used100 >= share(SHRINK_OVER) {
+        let since = s.over_since.unwrap_or(now);
+        if now.saturating_sub(since) < SHRINK_OVER_MS {
+            return Shrink { over_since: Some(since), calm_since: None, ..s };
+        }
+        let past = used.saturating_sub((share(SHRINK_TO) / 100) as u64);
+        let lowered = (s.lowered + past.div_ceil(BLOCK).max(1)).min(most_down);
+        return Shrink { lowered, over_since: Some(now), calm_since: None };
+    }
+    if used100 < share(SHRINK_CALM) && s.lowered > 0 {
+        let since = s.calm_since.unwrap_or(now);
+        if now.saturating_sub(since) < SHRINK_CALM_MS {
+            return Shrink { over_since: None, calm_since: Some(since), ..s };
+        }
+        return Shrink { lowered: s.lowered - 1, over_since: None, calm_since: Some(now) };
+    }
+    Shrink { over_since: None, calm_since: None, ..s }
+}
+
+/// [`texture_blocks_most`] less what [`shrink_step`] took off.
+fn texture_blocks_most_now() -> u64 {
+    let most = texture_blocks_most();
+    if most == u64::MAX {
+        return most;
+    }
+    most.saturating_sub(LOWERED.load(Ordering::Relaxed))
+}
+
+/// The sweep's look at the card with `VICTORY_POOL_SHRINK=1`: the most blocks
+/// now, and how many blocks of textures there are past it.
+pub(crate) fn shrink_tick(memory: Option<[u64; 4]>) -> u64 {
+    static STATE: Mutex<Shrink> = Mutex::new(Shrink { lowered: 0, over_since: None, calm_since: None });
+    let most = texture_blocks_most();
+    if !shrink_on() || most == u64::MAX {
+        return 0;
+    }
+    if let Some([budget, used, ..]) = memory {
+        let mut state = STATE.lock().unwrap_or_else(|e| e.into_inner());
+        let next = shrink_step(*state, budget, used, now(), most / 2);
+        if next.lowered != state.lowered {
+            tracing::info!(
+                lowered = next.lowered,
+                most = most - next.lowered,
+                blocks = lock(&TEXTURES).blocks(),
+                used_mb = used >> 20,
+                budget_mb = budget >> 20,
+                "texture blocks: the most {} while the card is past its budget (VICTORY_POOL_SHRINK)",
+                if next.lowered > state.lowered { "comes down" } else { "comes back" }
+            );
+        }
+        *state = next;
+        LOWERED.store(next.lowered, Ordering::Relaxed);
+    }
+    (lock(&TEXTURES).blocks() as u64).saturating_sub(texture_blocks_most_now())
+}
+
 /// Whether small textures lie at multiples of 4 KiB in their blocks: by
 /// default on NVIDIA, elsewhere with `VICTORY_POOL_SMALL=1` (`=0` turns it off;
 /// or its `VICTORY_AB` switch; off: every texture at a multiple of 64 KiB).
@@ -1218,6 +1329,19 @@ fn texture_block(device: &ID3D12Device) -> Option<ID3D12Heap> {
     heap
 }
 
+/// A new block of textures, unless the card guard (`VICTORY_CARD_GUARD=1`)
+/// says it would take the card past its target ([`crate::guard::may_grow`]).
+fn guarded_block(device: &ID3D12Device) -> Option<ID3D12Heap> {
+    if !crate::guard::may_grow(BLOCK, crate::guard::BLOCK) {
+        return None;
+    }
+    let block = texture_block(device);
+    if block.is_some() {
+        crate::guard::grew(BLOCK);
+    }
+    block
+}
+
 pub(crate) unsafe fn texture_with_growth(
     device: &ID3D12Device,
     desc: *const D3D12_RESOURCE_DESC,
@@ -1261,7 +1385,7 @@ pub(crate) unsafe fn texture_with_growth(
     // Past [`texture_blocks_most`] a texture is an allocation of its own:
     // the pool's blocks come back only when every piece has gone, and that
     // one comes back when it goes.
-    let grow = grow && (lock(&TEXTURES).blocks() as u64) < texture_blocks_most();
+    let grow = grow && (lock(&TEXTURES).blocks() as u64) < texture_blocks_most_now();
     let fullest = fullest_first();
     let mut taken = {
         let mut pool = lock(&TEXTURES);
@@ -1274,7 +1398,7 @@ pub(crate) unsafe fn texture_with_growth(
         Ripe::now(),
         grow,
         &mut dropped,
-        || texture_block(device),
+        || guarded_block(device),
         )
     };
     let mut small_bytes = 0;
@@ -1298,7 +1422,7 @@ pub(crate) unsafe fn texture_with_growth(
             Ripe::now(),
             grow,
             &mut dropped,
-            || texture_block(device),
+            || guarded_block(device),
         );
     }
     for old in dropped {
@@ -1369,6 +1493,55 @@ mod tests {
     }
 
     use super::*;
+
+    /// The most comes down only past 99 % for 5 s, by the blocks past 97 %,
+    /// again while it stays there, never past the floor; it comes back one
+    /// block a quiet minute, and between 95 and 99 % nothing changes.
+    #[test]
+    fn the_most_blocks_come_down_past_the_budget_and_back_after_quiet() {
+        const MB: u64 = 1 << 20;
+        let budget = 10_000 * MB;
+        let at = |percent_x10: u64| budget / 1000 * percent_x10;
+        let s = Shrink::default();
+        // 98 %: nothing, however long.
+        let s = shrink_step(s, budget, at(980), 0, 12);
+        let s = shrink_step(s, budget, at(980), 600_000, 12);
+        assert_eq!(s.lowered, 0);
+        // 99.5 %: not before 5 s.
+        let s = shrink_step(s, budget, at(995), 1_000_000, 12);
+        assert_eq!(s.lowered, 0);
+        let s = shrink_step(s, budget, at(995), 1_004_000, 12);
+        assert_eq!(s.lowered, 0);
+        // At 5 s: 2.5 % of 10,000 MB = 250 MB past 97 %, four blocks of 64 MB.
+        let s = shrink_step(s, budget, at(995), 1_005_000, 12);
+        assert_eq!(s.lowered, 4);
+        // Still there 5 s later: four more, then the floor.
+        let s = shrink_step(s, budget, at(995), 1_010_000, 12);
+        assert_eq!(s.lowered, 8);
+        let s = shrink_step(s, budget, at(995), 1_015_000, 12);
+        let s = shrink_step(s, budget, at(995), 1_020_000, 12);
+        assert_eq!(s.lowered, 12);
+        // 96 %: neither down nor back.
+        let s = shrink_step(s, budget, at(960), 1_030_000, 12);
+        let s = shrink_step(s, budget, at(960), 2_000_000, 12);
+        assert_eq!(s.lowered, 12);
+        // 90 %: one back after a quiet minute, one more after the next.
+        let s = shrink_step(s, budget, at(900), 2_000_000, 12);
+        let s = shrink_step(s, budget, at(900), 2_059_000, 12);
+        assert_eq!(s.lowered, 12);
+        let s = shrink_step(s, budget, at(900), 2_060_000, 12);
+        assert_eq!(s.lowered, 11);
+        let s = shrink_step(s, budget, at(900), 2_120_000, 12);
+        assert_eq!(s.lowered, 10);
+        // A moment past 99 % again restarts the quiet minute.
+        let s = shrink_step(s, budget, at(992), 2_130_000, 12);
+        let s = shrink_step(s, budget, at(900), 2_131_000, 12);
+        let s = shrink_step(s, budget, at(900), 2_180_000, 12);
+        assert_eq!(s.lowered, 10);
+        // No budget known: nothing.
+        assert_eq!(shrink_step(s, 0, at(999), 9_000_000, 12), s);
+    }
+
 
     /// A small texture goes to a 4 KiB multiple only when that takes less.
     #[test]

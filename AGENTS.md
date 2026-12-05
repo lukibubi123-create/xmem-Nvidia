@@ -15,6 +15,17 @@ This is the durable handoff for future agent sessions. Read it before investigat
 - User values avoiding unnecessary GitHub Actions runs/credits. Review changes carefully before triggering another run.
 - Keep this file current; move completed work into the progress log rather than leaving stale "pending" statements in active sections.
 
+## Upstream integration priority
+
+- Keeping this NVIDIA fork close to its actual upstream, `CrumbleCode/VIctory-xmem-Nvidia`, is the highest-priority recurring maintenance task. When upstream advances, review and integrate those changes before starting unrelated feature work or extended local debugging, unless the user explicitly reprioritizes.
+- Do not confuse this repository with AMD-specific forks or branches. Confirm the configured upstream repository and the source commit/PR before every integration.
+- Integrate upstream on a dedicated branch and through a reviewable PR; never overwrite local NVIDIA-specific work or merge directly into `main` as an unreviewed shortcut.
+- Review the complete upstream delta from the common ancestor, including prerequisite commits and dependent changes. Do not cherry-pick only the newest commit when it depends on earlier upstream implementation.
+- Resolve conflicts deliberately in favor of preserving this fork's NVIDIA path and local fixes while incorporating compatible upstream behavior. Record any intentionally deferred upstream changes and why.
+- Run focused formatting, build, unit-test, and CI checks for affected components before proposing the integration. Distinguish CI/build evidence from actual gameplay/runtime validation.
+- Keep `run.conf`, user data, and machine-specific settings untouched during upstream syncs. Update this guide's progress log after each meaningful integration.
+
+
 ## Current configuration and launch path
 
 - Local project settings live in root `run.conf`. `run.sh` loads it and exports its variables; command-line `VAR=value` arguments override the file.
@@ -42,7 +53,6 @@ This is the durable handoff for future agent sessions. Read it before investigat
 - The launcher/project API, compatibility negotiation, and automatic project installation/update management are not yet a settled contract. Agree on the interface and lifecycle before changing either repository to implement them.
 
 ## Rust input recording/replay and test status
-
 - Upstream input recording/replay is merged (upstream commit `477a3090f8cdb40cf438ae70bc22b6468daa5caf`, brought into this repo by PR #8 merge commit `8ea0691e76f0f0948abf4b9325ad6c79f5b66927`).
 - Recording is opt-in via `VICTORY_INPUT_RECORD=<file>`; replay is opt-in via `VICTORY_INPUT_REPLAY=<file>`. Both are unset in `run.conf`; normal play therefore has tape mode Off by default. If both are set, replay takes precedence.
 - Local optimization commit `d2ed5b0e58d9dc2656b7a163adf99b941d9b23c5` adds an `AtomicBool` Off fast path in `crates/victory-hle/src/modules/gameinput.rs`: after initial mode resolution, Off-mode tape calls avoid locking the global mode mutex. Record/replay continue using the existing mutex and file I/O.
@@ -116,7 +126,6 @@ This is the durable handoff for future agent sessions. Read it before investigat
 - For PR #10 head `43388adf95f1a07c70baf0f779910a6ad2200d2b`, GitHub Actions run `47341438525` (NVIDIA Vulkan layer build) completed successfully and run `47341438538` (Rust `victory-hle` and `victory-shader` tests) completed successfully. These are hosted CI results, not target-machine runtime validation.
 - PR #10 was merged into `main` with merge commit `a9e66bbb4ef7def8762ef26ce133cdfc9b14a73a`; its head branch was `pr9-safety-vram-tuning`. The PR is closed and merged, not draft or open.
 - No target-machine runtime validation is claimed. Wave64 correctness/performance, fence behavior under real D3D12 queues, texture upload correctness, and 8 GB memory pressure still need testing on PikaOS with driver 620.
-
 
 ## Historical package state before GUI extraction
 
@@ -200,3 +209,19 @@ This is the durable handoff for future agent sessions. Read it before investigat
 - Regression coverage added for dynamic CBV fallback, CBV raw-twin, dynamically picked CBV/raw-twin views, and WIDE used-SRV/picked-view/vector chunk-wrap paths. WIDE-specific tests run in fresh processes with `VICTORY_SHADER_OPT=127`.
 - User confirmed PR #35 CI was all green and merged it on 2026-12-05 (merge commit `5ada52a01b822a152a8117ad708f2aef911180b6`). No game launch or target Proton/Linux/NVIDIA runtime validation is claimed; those remain separate integration checks.
 - The 40-bit root-memory / `resource::MEMORY` page-directory address model remains intentionally distinct from ordinary 32-bit raw-view byte offsets. The structured-buffer 2 GiB conservative boundary from PR #32 is also unchanged.
+
+## Upstream integration — 2026-12-05
+
+- Prepared the upstream `CrumbleCode/VIctory-xmem-Nvidia` head `ceb69185f7c1a1b11d8df840e5b104285f8c7142` on the dedicated integration branch, including its 16-commit dependency chain.
+- Preserved fork-only changes while applying upstream changes. The overlapping `run.rs`, `pool.rs`, `resource.rs`, and `um.rs` hunks were integrated around the local memory-budget, VRAM-budget and pool-reservation logic rather than replacing those sections.
+- Retained the existing PCIe No Snoop check in `tools/doctor.sh`; it already provides the same read-only diagnostic with additional command-availability handling, so the upstream variant was not duplicated.
+- `run.conf` was not changed. The new card guard, pool shrink, streaming-budget and texture-detail switches remain opt-in; the upstream range-allocator fix is enabled by default but can be disabled with `VICTORY_RANGE_ALLOCATOR_FIX=0`.
+- Source integration is not runtime validation. Run focused Rust/Windows builds and tests plus CI before considering this branch ready for main; do not claim gameplay validation from CI.
+
+
+## Upstream integration follow-up — 2026-12-05
+
+- Integrated upstream commit `91b64d55e7830b8577875de9c919658f919f5c1e` (`VICTORY_HOST_RT=report`) on `integration/upstream-2026-12-05`.
+- The report wrapper is opt-in and forwards the four XboxBvhBuilder calls to the original DLL. It adds diagnostics only; it does not switch the game to host-built acceleration structures.
+- The fork already had the required `um::view_at` helper, so it was reused rather than duplicated. The HLE wrapper module is gated to Windows because its GPU reporting module is Windows-only.
+- `run.conf` remains untouched. CI must validate the integration; no gameplay/runtime test is implied.

@@ -234,6 +234,11 @@ unsafe impl Sync for Um {}
 static STATS: [AtomicU64; 8] = [const { AtomicU64::new(0) }; 8];
 static LIVE_VRAM: AtomicU64 = AtomicU64::new(0);
 
+/// Bytes of title memory pools in the card's memory now.
+pub(crate) fn live_card_bytes() -> u64 {
+    LIVE_VRAM.load(Ordering::Relaxed)
+}
+
 /// Reserve local VRAM before asking Vulkan for the allocation. A separate
 /// load/check followed by fetch_add lets concurrent callers pass the same
 /// limit, so the reservation itself must be a compare-exchange loop.
@@ -663,9 +668,27 @@ fn load() -> Option<Um> {
     let mut memory: MemoryProperties = unsafe { std::mem::zeroed() };
     unsafe { memory_properties(physical, &mut memory) };
     let kinds = &memory.kinds[..memory.types as usize];
-    let ram = kinds
-        .iter()
-        .position(|k| k.flags == HOST_VISIBLE | HOST_COHERENT | HOST_CACHED)? as u32;
+    let cached = HOST_VISIBLE | HOST_COHERENT | HOST_CACHED;
+    // `VICTORY_UM_RAM_UNCACHED=1` (off; a diagnosis): title memory in RAM is the
+    // PC's uncached memory, which a card that skips the processor's caches
+    // (PCIe No Snoop) cannot read stale. The processor's own reads of it are
+    // far slower: to tell that cause apart, not to play with.
+    let uncached = std::env::var_os("VICTORY_UM_RAM_UNCACHED").is_some_and(|v| v == "1");
+    let ram = match uncached
+        .then(|| kinds.iter().position(|k| k.flags == HOST_VISIBLE | HOST_COHERENT))
+        .flatten()
+    {
+        Some(t) => {
+            tracing::warn!(memory_type = t, "VICTORY_UM_RAM_UNCACHED: title memory in RAM is uncached (a diagnosis; slow)");
+            t
+        }
+        None => {
+            if uncached {
+                tracing::warn!("VICTORY_UM_RAM_UNCACHED: no uncached memory the processor sees; title memory in RAM stays cached");
+            }
+            kinds.iter().position(|k| k.flags == cached)?
+        }
+    } as u32;
     let vram = card_memory(&memory, vendor);
 
     let priority = 1.0f32;
@@ -1283,6 +1306,19 @@ pub(crate) struct Home {
     pub(crate) pool: u32,
     pub(crate) vram: bool,
     pub(crate) span: (usize, usize),
+}
+
+/// The view of title memory `at` lies in: its first address, its bytes,
+/// and whether its pool is on the card.
+#[cfg(windows)]
+pub(crate) fn view_at(at: usize) -> Option<(usize, usize, bool)> {
+    let state = get()?.state();
+    let (&base, &(len, pool)) = state.views.range(..=at).next_back()?;
+    if at >= base + len {
+        return None;
+    }
+    let vram = state.pools.get(pool as usize)?.as_ref()?.vram;
+    Some((base, len, vram))
 }
 
 #[cfg(feature = "diagnostics")]

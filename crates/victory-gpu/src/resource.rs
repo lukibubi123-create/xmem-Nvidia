@@ -1669,7 +1669,8 @@ fn hosted_for(this: This, make: bool, fit: Option<(u32, &std::cell::Cell<bool>)>
             None => host_texture(&r.desc.from_level(base), r.host.state, clear),
         };
         let Some(texture) = texture else {
-            if fit.is_none() {
+            // (One the card guard holds back waits: it is asked for again.)
+            if fit.is_none() && !crate::guard::take_waiting() {
                 r.host.refused.store(true, Relaxed);
             }
             return None;
@@ -2341,6 +2342,82 @@ fn block_fates(
     (fate, back)
 }
 
+/// A test of [`crate::pool::shrink_on`] (`VICTORY_TEST_HOLD_MB=<MB>`, off; `VICTORY_TEST_HOLD_S=<s>`, 60;
+/// `VICTORY_TEST_HOLD_FOR_S=<s>`, to the end): so many seconds after the tape's world is there, a buffer of so
+/// many MB in the card's memory is made, and given back so many seconds later, as the driver's own use grew by
+/// 512 MB in one step in some replays. Given back before the game closes, as a 512 MB hold held to the end left
+/// the driver timing out at the exit once. For measurements only.
+#[cfg(windows)]
+fn test_hold() {
+    use std::sync::atomic::Ordering::Relaxed;
+    use std::sync::atomic::{AtomicU8, AtomicUsize};
+    // 0 not asked yet or waiting, 1 held, 2 done (given back, never asked, or not made).
+    static STATE: AtomicU8 = AtomicU8::new(0);
+    static HELD: AtomicUsize = AtomicUsize::new(0);
+    static ASKED: std::sync::OnceLock<Option<(u64, u64, Option<u64>)>> = std::sync::OnceLock::new();
+    let state = STATE.load(Relaxed);
+    if state == 2 {
+        return;
+    }
+    let Some((mb, after, hold_for)) = *ASKED.get_or_init(|| {
+        let number = |name: &str| std::env::var(name).ok().and_then(|v| v.trim().parse::<u64>().ok());
+        number("VICTORY_TEST_HOLD_MB")
+            .filter(|&mb| mb > 0)
+            .map(|mb| (mb, number("VICTORY_TEST_HOLD_S").unwrap_or(60), number("VICTORY_TEST_HOLD_FOR_S")))
+    }) else {
+        STATE.store(2, Relaxed);
+        return;
+    };
+    let world = crate::frame::scripted_world().map(|d| d.as_secs());
+    use windows::core::Interface;
+    use windows::Win32::Graphics::Direct3D12::*;
+    if state == 1 {
+        let Some(hold_for) = hold_for else { return };
+        if !world.is_some_and(|s| s >= after + hold_for) {
+            return;
+        }
+        STATE.store(2, Relaxed);
+        let raw = HELD.swap(0, Relaxed);
+        if raw != 0 {
+            // SAFETY: `raw` is the one reference `into_raw` gave below, taken back once (the swap leaves 0).
+            drop(unsafe { ID3D12Resource::from_raw(raw as *mut std::ffi::c_void) });
+            tracing::warn!(mb, after_s = after + hold_for, "VICTORY_TEST_HOLD_MB: the held buffer given back (a test)");
+        }
+        return;
+    }
+    if !world.is_some_and(|s| s >= after) {
+        return;
+    }
+    STATE.store(2, Relaxed);
+    let Some(host) = crate::host::host() else { return };
+    use windows::Win32::Graphics::Dxgi::Common::DXGI_SAMPLE_DESC;
+    let heap = D3D12_HEAP_PROPERTIES { Type: D3D12_HEAP_TYPE_DEFAULT, ..Default::default() };
+    let desc = D3D12_RESOURCE_DESC {
+        Dimension: D3D12_RESOURCE_DIMENSION_BUFFER,
+        Width: mb << 20,
+        Height: 1,
+        DepthOrArraySize: 1,
+        MipLevels: 1,
+        SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+        Layout: D3D12_TEXTURE_LAYOUT_ROW_MAJOR,
+        ..Default::default()
+    };
+    let mut buffer: Option<ID3D12Resource> = None;
+    // SAFETY: plain creation of a buffer; it is never used, and held until given back above.
+    let made = unsafe {
+        host.device.CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &desc, D3D12_RESOURCE_STATE_COMMON, None, &mut buffer)
+    };
+    match (made, buffer) {
+        (Ok(()), Some(buffer)) => {
+            HELD.store(buffer.into_raw() as usize, Relaxed);
+            STATE.store(1, Relaxed);
+            tracing::warn!(mb, after_s = after, hold_for_s = ?hold_for, "VICTORY_TEST_HOLD_MB: a buffer of the card's memory held (a test)");
+        }
+        (Err(e), _) => tracing::warn!(error = %e, mb, "VICTORY_TEST_HOLD_MB: no buffer"),
+        (Ok(()), None) => tracing::warn!(mb, "VICTORY_TEST_HOLD_MB: no buffer"),
+    }
+}
+
 /// Whether textures still in use are moved out of the texture blocks the sweep waits out
 /// (`VICTORY_POOL_MOVE=1`, off by default), and how many MiB a second (`VICTORY_POOL_MOVE_MB`, 128).
 /// After crbns/victory-tapin's `drain_moves` (r30-r35), reimplemented on this tree's sweep.
@@ -2434,6 +2511,73 @@ fn move_out(waited: &[usize], all: &std::collections::BTreeSet<usize>) {
             "texture pool: textures in use moved out of blocks being emptied (VICTORY_POOL_MOVE)"
         );
     }
+}
+
+/// With the card guard reporting or on (`VICTORY_CARD_GUARD`), every 10 s while blocks are waited out: what
+/// still stays in them, by why [`move_out`] leaves it there
+/// (MiB): textures it would move, ones the title does not fill (targets, depth, unordered access), ones not
+/// placed in title memory, ones the card wrote into, ones with a twin, ones whose copy was busy; and what no
+/// texture of the table holds (pieces of copies let go that are still referenced, or of twins). For finding
+/// why waited-out blocks are not given back (VICTORY_POOL_MOVE / VICTORY_POOL_SHRINK).
+#[cfg(windows)]
+fn why_kept(
+    waited: &[usize],
+    all: &std::collections::BTreeSet<usize>,
+    blocks: &[Option<crate::pool::Standing>],
+) {
+    use std::sync::atomic::Ordering::Relaxed;
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let now = crate::host::now_ms();
+    if now < NEXT.load(Relaxed) {
+        return;
+    }
+    NEXT.store(now + 10_000, Relaxed);
+    // movable, not filled, not placed, card wrote, twin, busy
+    let mut why = [0u64; 6];
+    for &at in all.iter() {
+        // SAFETY: as in `take_idle` (the caller holds the table).
+        let r = unsafe { &*(at as *const Resource) };
+        let Ok(made) = r.host.made.try_lock() else {
+            why[5] += 1;
+            continue;
+        };
+        let Some((host, twin)) = made.as_ref() else {
+            continue;
+        };
+        let Some(piece) = host.piece.filter(|p| waited.contains(&p.block())) else {
+            continue;
+        };
+        let reason = if !fills(&r.desc) {
+            1
+        } else if !r.host.placed.load(Relaxed) {
+            2
+        } else if crate::texture::host_wrote(at) {
+            3
+        } else if twin.is_some() {
+            4
+        } else {
+            0
+        };
+        why[reason] += piece.bytes();
+    }
+    let staying: u64 = waited
+        .iter()
+        .filter_map(|&b| blocks.get(b).copied().flatten())
+        .map(|b| b.staying())
+        .sum();
+    let held: u64 = why[..5].iter().sum();
+    tracing::info!(
+        blocks = waited.len(),
+        staying_mb = staying >> 20,
+        movable_mb = why[0] >> 20,
+        not_filled_mb = why[1] >> 20,
+        not_placed_mb = why[2] >> 20,
+        card_wrote_mb = why[3] >> 20,
+        twin_mb = why[4] >> 20,
+        busy = why[5],
+        no_texture_mb = staying.saturating_sub(held) >> 20,
+        "texture pool: what stays in the blocks waited out, by why it is not moved"
+    );
 }
 
 #[cfg(windows)]
@@ -2543,6 +2687,10 @@ pub(crate) fn let_go_idle() {
         }
     }
     let memory = crate::host::host().and_then(|h| h.video_memory());
+    crate::guard::look(memory);
+    test_hold();
+    // `VICTORY_POOL_SHRINK=1`: blocks past the most now, to be given back.
+    let past_most = crate::pool::shrink_tick(memory);
     let (blocks, going) = crate::pool::texture_blocks();
     let open = room(memory);
     let keep = match memory {
@@ -2561,6 +2709,8 @@ pub(crate) fn let_go_idle() {
                 .filter(|b| !b.draining)
                 .map(|b| crate::pool::BLOCK.saturating_sub(b.staying()))
                 .sum();
+            // Near the card guard's target (VICTORY_CARD_GUARD=1), idle copies go as past 92 %.
+            let used = if crate::guard::near(budget, used) { used.max(budget / 100 * 92) } else { used };
             crate::host::vram_plan(
                 budget,
                 used,
@@ -2665,7 +2815,7 @@ pub(crate) fn let_go_idle() {
                 *sum += piece.bytes();
             }
         }
-        let (fate, mut back) = block_fates(&blocks, &idle_in, keep.back);
+        let (fate, mut back) = block_fates(&blocks, &idle_in, keep.back.max(past_most * crate::pool::BLOCK));
         emptied = fate.iter().filter(|&&f| f == Fate::Emptied).count() as u64;
         let draining: Vec<usize> = (0..blocks.len())
             .filter(|&block| fate[block] != Fate::Kept)
@@ -2713,10 +2863,14 @@ pub(crate) fn let_go_idle() {
         }
         // `VICTORY_POOL_MOVE=1`: the blocks waited out still hold textures in use, so they never empty while
         // the world streams (issue #21: "8 emptying", none returned). Move those textures out.
-        if pool_move_on() {
+        // `VICTORY_POOL_SHRINK=1` does the same while there are blocks past the most now.
+        if pool_move_on() || past_most > 0 {
             let waited: Vec<usize> = (0..blocks.len()).filter(|&b| fate[b] == Fate::WaitedOut).collect();
             if !waited.is_empty() {
                 move_out(&waited, &all);
+                if crate::guard::mode() != crate::guard::Mode::Off {
+                    why_kept(&waited, &all, &blocks);
+                }
             }
         }
         QUIET.store(if went == 0 { 3 } else { 0 }, Relaxed);
@@ -3152,6 +3306,11 @@ fn host_texture_in(
         return Some(t);
     }
     if !grow {
+        return None;
+    }
+    // A texture the title fills that is no piece of a block: it waits while
+    // the card guard says the card is past its target (`VICTORY_CARD_GUARD=1`).
+    if fills(desc) && !crate::guard::may_make_own() {
         return None;
     }
     let mut texture: Option<ID3D12Resource> = None;
