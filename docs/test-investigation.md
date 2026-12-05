@@ -101,7 +101,7 @@ let resource = 0x7777_0000usize as This;
 create_srv(null, resource, std::ptr::null(), a);
 ```
 
-Der Windows-Pfad von `record()` ruft `records::describe()` auf. Die Resource-Klassifizierung dereferenziert den übergebenen Pointer über `resource::buffer_bytes()` / `resource()`. Der Test-Pointer zeigt auf kein gültiges Resource-Objekt. Damit kann der Test bereits beim ersten `create_srv` einen Access Violation auslösen – bevor die eigentliche Freigabe-/Generationserwartung geprüft wird.
+Der Windows-Pfad von `record()` ruft `records::describe()` auf. Die Resource-Klassifizierung dereferenziert den übergebenen Pointer über `resource::buffer_bytes()` / `resource()`. Der Aufrufpfad ist konkret: `create_srv()` ruft `record()` auf; unter Windows ruft `record()` für SRV/UAVs `records::describe()` auf. Dessen `kind()` prüft einen nicht-null `View::Shader`-/`View::Unordered`-Resource-Pointer über `resource::buffer_bytes()`. `buffer_bytes()` ruft `resource()`, das den Pointer als `Resource` dereferenziert. Der Test-Pointer zeigt auf kein gültiges Resource-Objekt. Damit kann der Test bereits beim ersten `create_srv` einen Access Violation auslösen – bevor die eigentliche Freigabe-/Generationserwartung geprüft wird.
 
 Der Testkörper ist zwischen NVIDIA-Upstream und Parent-Repository identisch. Das ist ein Test-Fixture-/Testpfad-Problem, nicht automatisch ein NVIDIA-spezifischer Produktionsfehler.
 
