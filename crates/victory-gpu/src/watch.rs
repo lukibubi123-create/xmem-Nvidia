@@ -3178,15 +3178,19 @@ mod tests {
     #[test]
     fn written_pages_are_reported_to_every_asker() {
         // SAFETY: a fresh write-watched allocation, freed at the end.
+        // Keep this test allocation outside the UMA address window: pages
+        // there may already be marked as GPU-shown, in which case
+        // kernel_written correctly refuses to ask the write-watch API.
         let p = unsafe {
             VirtualAlloc(
-                std::ptr::null(),
+                (1usize << 40) as *const _,
                 4 * PAGE,
                 MEM_RESERVE | MEM_COMMIT | MEM_WRITE_WATCH,
                 PAGE_READWRITE,
             )
         } as usize;
         assert_ne!(p, 0);
+        assert!(!crate::um::blind(p, p + 4 * PAGE));
         let (start, end) = (p, p + 4 * PAGE);
         // The journal may hold pages of another test's memory that was here.
         let (none, before) = writes(start, end, false).expect("watched");
