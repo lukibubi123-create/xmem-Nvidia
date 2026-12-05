@@ -62,6 +62,8 @@ pub mod object;
 #[cfg(windows)]
 pub mod pipeline;
 #[cfg(windows)]
+pub mod rt_report;
+#[cfg(windows)]
 mod guard;
 #[cfg(windows)]
 mod pool;

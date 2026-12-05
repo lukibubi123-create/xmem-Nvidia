@@ -625,6 +625,7 @@ They go after the mode (`./run.sh play VICTORY_UM_LOG=2`) or in `run.conf`:
 | `VICTORY_PAIR_MEET=0` | Programs whose two host waves can only meet inside branches keep waves of 64, which NVIDIA refuses (default: they meet in pairs) |
 | `VICTORY_PIPELINE_WORKERS=10` | Threads making pipelines (default: two thirds of the processors) |
 | `VICTORY_BVH_BUILDER=1` | Ray tracing on: the title's structures built and its rays traced (off by default since 2026-12-04; a light estimate stands in) |
+| `VICTORY_HOST_RT=report` | Count the title's calls into the console ray-tracing structure builder and report geometry, builder/host prebuild sizes, memory views and ray-test programs every 10 s; calls still go to the original builder. Off by default; diagnostic overhead applies |
 | `VICTORY_HOST_RT=report` | Count the title's calls into the console ray-tracing structure builder and report inputs, geometry formats, size comparisons, memory locations and ray-test programs every 10 s; calls still go to the original builder. Off by default; diagnostic overhead applies |
 | `VICTORY_AMBIENT_B=<share>[,<most>[,<air>]]` | With `VICTORY_AB=<s>,VICTORY_AMBIENT_B`: the light estimate's other side in an A/B in one run |
 | `VICTORY_SKIP_RT_SKINNING=1` | With ray tracing off: the skinning that only feeds the structure builder left out (off; not yet measured) |

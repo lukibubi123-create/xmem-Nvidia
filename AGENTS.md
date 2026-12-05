@@ -217,3 +217,11 @@ This is the durable handoff for future agent sessions. Read it before investigat
 - Retained the existing PCIe No Snoop check in `tools/doctor.sh`; it already provides the same read-only diagnostic with additional command-availability handling, so the upstream variant was not duplicated.
 - `run.conf` was not changed. The new card guard, pool shrink, streaming-budget and texture-detail switches remain opt-in; the upstream range-allocator fix is enabled by default but can be disabled with `VICTORY_RANGE_ALLOCATOR_FIX=0`.
 - Source integration is not runtime validation. Run focused Rust/Windows builds and tests plus CI before considering this branch ready for main; do not claim gameplay validation from CI.
+
+
+## Upstream integration follow-up — 2026-12-05
+
+- Integrated upstream commit `91b64d55e7830b8577875de9c919658f919f5c1e` (`VICTORY_HOST_RT=report`) on `integration/upstream-2026-12-05`.
+- The report wrapper is opt-in and forwards the four XboxBvhBuilder calls to the original DLL. It adds diagnostics only; it does not switch the game to host-built acceleration structures.
+- The fork already had the required `um::view_at` helper, so it was reused rather than duplicated. The HLE wrapper module is gated to Windows because its GPU reporting module is Windows-only.
+- `run.conf` remains untouched. CI must validate the integration; no gameplay/runtime test is implied.
