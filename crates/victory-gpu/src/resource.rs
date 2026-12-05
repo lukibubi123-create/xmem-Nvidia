@@ -1748,7 +1748,7 @@ pub(crate) fn host_made<'a>(
 #[cfg(any(windows, test))]
 fn texture_floor_bytes(vram_budget: Option<u64>) -> u64 {
     const MAX_FLOOR: u64 = 2 << 30;
-    match vram_budget.filter(|&budget| budget > 0) {
+    match vram_budget {
         Some(budget) => MAX_FLOOR.min(budget / 4),
         None => MAX_FLOOR,
     }
@@ -1771,19 +1771,17 @@ pub(crate) fn room(memory: Option<[u64; 4]>) -> bool {
         return true;
     }
     match memory {
-        // What is kept for the render targets a world makes in its first
-        // frame ([`targets_room_kept`]) counts as used.
-        Some([budget, used, ..]) if budget > 0 => {
+        // Original upstream behavior: reserve a fixed 3 GiB for render targets.
+        Some([budget, used, ..]) => {
             let pool_room = crate::pool::texture_room();
-            let kept = targets_room_kept(Some(budget));
+            // 12 GiB gives the current budget-aware helper its original 3 GiB cap.
+            let kept = targets_room_kept(Some(12 << 30));
             let under_most = used < budget / 100 * room_cap_percent();
             let under_line = used.saturating_sub(pool_room) + kept < budget / 100 * room_percent();
             room_said(budget, used, filled, pool_room, kept, under_most, under_line);
             under_most && under_line
         }
-        // A successful DXGI query can still report a zero budget. Treat
-        // that like no usable budget, not as a card with no available VRAM.
-        _ => filled < WITHOUT_BUDGET,
+        None => filled < WITHOUT_BUDGET,
     }
 }
 
