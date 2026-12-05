@@ -17602,6 +17602,16 @@ impl<'a> Lower<'a> {
                     Some(_) => self.raw_dwords_unchecked(h, a, 1)[0],
                     None => self.cbuffer_dword(h, a),
                 };
+                // This helper reads one dword, but a already includes the
+                // vector component offset. Keep that increment from
+                // wrapping back to the beginning of the CBV/raw twin.
+                let x = if k > 0 {
+                    let inside = self.s.m.cmp(self.cur, pred::IUGE, a, byte);
+                    let zero = self.s.m.i32(0);
+                    self.s.m.select(self.cur, inside, x, zero)
+                } else {
+                    x
+                };
                 self.write(inst, Reg::V(reg + k as u8), x, guard);
             }
             return Ok(());
