@@ -24,9 +24,9 @@ Root-SRV/UAVs sind ein separater Pfad: `draw.rs` nutzt `USER_VIEW_BIAS`, richtet
 ### Descriptor-Erzeugung: `crates/victory-gpu/src/descriptor/host.rs`
 
 - `buffer_copy(view)` ermittelt den Shadow über den gesamten Buffer (`buffer_extent`) und leitet die View über `view_home(...)` weiter. Das ist wichtig: Descriptor-Erzeugung und Draw-Vorbereitung müssen denselben Shadow auswählen.
-- `raw_window(...)` wandelt eine strukturierte View nur dann in eine Raw-View um, wenn der berechnete Startoffset bereits modulo 16 ausgerichtet ist und die Byte-Länge ein Vielfaches von vier ist.
-- `buffer_view_ok(...)` lehnt Raw-Views ab, deren `FirstElement * 4` nicht durch `RAW_ALIGN` teilbar ist.
-- `twin_window(...)` kann für einen Twin-Descriptor den Beginn auf die vorherige 16-Byte-Grenze abrunden und den Byte-Bias berechnen.
+- `raw_window(...)` wandelt eine strukturierte View nur dann in eine Raw-View um, wenn der berechnete Startoffset bereits modulo 16 ausgerichtet ist und die Byte-Länge ein Vielfaches von vier ist. Für eine bereits raw deklarierte View bleibt der Startoffset dagegen im regulären Descriptor-Pfad.
+- `buffer_view_ok(...)` lehnt Raw-Views ab, deren `FirstElement * 4` nicht durch `RAW_ALIGN` teilbar ist. `buffer_srv`/`buffer_uav` geben in diesem Fall `None` zurück; der Slot bleibt damit null statt den angeforderten Bereich korrekt abzubilden.
+- `twin_window(...)` kann für einen Twin-Descriptor den Beginn auf die vorherige 16-Byte-Grenze abrunden und den Byte-Bias berechnen. Es wird nur für den separaten Raw-Twin benutzt, nicht für den primären Descriptor.
 - `move_raw(...)` versucht, einen passenden Descriptor nachträglich auf die tatsächliche Adresse zu verschieben. Das ist ein eigener Twin-Pfad und kein Ersatz für eine konsistente Host-Copy des eigentlichen SRV-/UAV-Descriptors.
 - In `buffer_srv` ist der zweite `else if let Some(twin) = twin`-Zweig logisch unerreichbar, weil direkt davor bereits `if let Some(twin) = twin` steht. Dieser bekannte Twin-Fehler ist separat in Diagnose-PR #24 behandelt; er ist nicht der aligned-copy-Fix.
 - `buffer_uav` hat einen parallelen Descriptor-Aufbau und muss zusammen mit SRV betrachtet werden.
