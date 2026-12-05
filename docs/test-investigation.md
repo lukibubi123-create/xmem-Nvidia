@@ -43,7 +43,7 @@ Das NVIDIA-Repository ist laut GitHub-Metadaten ein Fork von [`lobomfz/VIctory-x
 
 Im Parent-Repository lässt sich die Entwicklung der Alignment-Logik nachvollziehen:
 
-- In einem älteren Stand war `raw_align()` dynamisch: `4` bei aktivem Unified-Memory-Pfad, sonst `16`.
+- In einem älteren Parent-Stand war `raw_align()` dynamisch: `4`, wenn `um::on()` wahr war, sonst `16`. `um::on()` gab dort `get().is_some()` zurück – also ob der Unified-Memory-Pfad initialisiert war. Die damalige UM-Implementierung beschreibt sich als AMD/RADV-Pfad.
 - Im Stand des Commits [`2773fdfa`](https://github.com/lobomfz/VIctory-xmem/commit/2773fdfa6df579afc47b5a4a3912458dd453ef36) war daraus `RAW_ALIGN = 4` geworden.
 - Die zugehörigen Tests erwarteten zu diesem Zeitpunkt weiterhin 16-Byte-Verhalten.
 - Am 2. Dezember änderte Parent-Commit [`06589c54`](https://github.com/lobomfz/VIctory-xmem/commit/06589c54e3c881397db6e6c310515e803f97a9c4) die Tests auf Dword-/4-Byte-Verhalten. Der Patch änderte die Testfälle und Kommentare, nicht die Alignment-Implementierung.
