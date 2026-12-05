@@ -15,6 +15,14 @@ use crate::{ShaderError, io, ir, resource, structure};
 /// s0 and the view heap at s1; `srv`: the dwords and the stride of the used
 /// resource at the table's first entry (the third is a raw UAV).
 fn build(words: &[u32], srv: (u8, u32)) -> Result<HostShader, ShaderError> {
+    build_with_kind(words, srv, ResourceType::Srv)
+}
+
+fn build_with_kind(
+    words: &[u32],
+    srv: (u8, u32),
+    kind: ResourceType,
+) -> Result<HostShader, ShaderError> {
     let param = |root, user_data| RootParam {
         root,
         table_offset_dwords: 0,
@@ -39,7 +47,7 @@ fn build(words: &[u32], srv: (u8, u32)) -> Result<HostShader, ShaderError> {
         vgprs: 32,
         layout: vec![param(RootType::Table, 0), param(RootType::ResourceHeap, 1)],
         used: vec![
-            range(ResourceType::Srv, 0, srv.0, srv.1),
+            range(kind, 0, srv.0, srv.1),
             range(ResourceType::Uav, 16, 4, 0),
         ],
         io: StageIo::Cs(ComputeIo {
@@ -403,6 +411,47 @@ fn multi_dword_scalar_buffer_load_does_not_wrap_component_offsets() {
 
     // Control: the same instruction reads both in-range dwords normally.
     let shader = build(&program(0), (4, 0)).expect("translates");
+    for (label, got) in run(&shader, &views) {
+        assert_eq!(got[..2], [77, 88], "{label}: in-range control");
+    }
+}
+
+/// A dynamic multi-dword CBV load must not wrap a later component to
+/// byte zero. This exercises the cbufferLoadLegacy fallback, separately
+/// from the raw-SRV path above.
+#[test]
+fn multi_dword_cbuffer_load_does_not_wrap_component_offsets() {
+    let program = |offset: u32| {
+        let load = [
+            0xF408_0601, // s_load_dwordx4 s[24:27], s[2:3], 0: the CBV descriptor
+            0xFA00_0000,
+            0xBE8C_03FF, // s_mov_b32 s12, offset
+            offset,
+            0xF424_010C, // s_buffer_load_dwordx2 s[4:5], s[24:27], s12
+            0x1800_0000,
+        ];
+        [TABLE, &load, STORE].concat()
+    };
+    let shader = build_with_kind(&program(0xFFFF_FFFC), (4, 0), ResourceType::Cbv)
+        .expect("translates");
+    let (data, texel) = ([77u32, 88, 99, 111], [[0.0; 4]; 1]);
+    let views = [
+        View::Buffer {
+            data: &data,
+            stride: Stride::Raw,
+        },
+        View::Texture(1, 1, &texel),
+        View::RawUav(2),
+    ];
+    for (label, got) in run(&shader, &views) {
+        assert_eq!(
+            got[..2],
+            [0, 0],
+            "{label}: the second CBV dword wrapped to the sentinel at byte zero"
+        );
+    }
+
+    let shader = build_with_kind(&program(0), (4, 0), ResourceType::Cbv).expect("translates");
     for (label, got) in run(&shader, &views) {
         assert_eq!(got[..2], [77, 88], "{label}: in-range control");
     }
