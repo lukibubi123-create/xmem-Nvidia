@@ -5,6 +5,7 @@ on:
     branches:
       - main
       - feature/8gb-vram-budget-governor
+      - diagnostic/aligned-raw-view-copy
   pull_request:
   workflow_dispatch:
 
