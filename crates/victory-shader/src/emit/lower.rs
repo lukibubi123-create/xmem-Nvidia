@@ -10299,12 +10299,7 @@ impl<'a> Lower<'a> {
                 // Skip the host load entirely when this component's address
                 // overflows; selecting an out-of-range sentinel is not enough
                 // because a large raw view could legally contain that sentinel.
-                let at = if k > 0 {
-                    let inside = self.s.m.cmp(b, pred::IUGE, a, addr);
-                    self.begin_guarded(Some(inside))
-                } else {
-                    None
-                };
+                let inside = (k > 0).then(|| self.s.m.cmp(b, pred::IUGE, a, addr));
                 let mask = self.s.m.i8(1);
                 let (u, al) = (self.s.m.undef(self.s.t.i32), self.s.m.i32(4));
                 let r = self.s.op(
@@ -10316,8 +10311,10 @@ impl<'a> Lower<'a> {
                     &[h, a, u, mask, al],
                 );
                 let x = self.s.m.extract(self.cur, r, 0);
-                let x = self.as_int(x);
-                let x = self.end_guarded(at, &[(x, zero)])[0];
+                let mut x = self.as_int(x);
+                if let Some(inside) = inside {
+                    x = self.s.m.select(self.cur, inside, x, zero);
+                }
                 raw.push((x, zero));
             }
             let raw = self.end_guarded(at, &raw);
@@ -10348,15 +10345,13 @@ impl<'a> Lower<'a> {
                         // path when the host has no raw twins. The component
                         // address must not wrap: otherwise FFFFFFFC + 4
                         // aliases byte zero and returns the first dword.
-                        let at = if k > 0 {
-                            let inside = self.s.m.cmp(b, pred::IUGE, a, addr);
-                            self.begin_guarded(Some(inside))
-                        } else {
-                            None
-                        };
+                        let inside = (k > 0).then(|| self.s.m.cmp(b, pred::IUGE, a, addr));
                         let x = self.cbuffer_dword(h, a);
                         let zero = self.s.m.i32(0);
-                        self.end_guarded(at, &[(x, zero)])[0]
+                        match inside {
+                            Some(inside) => self.s.m.select(b, inside, x, zero),
+                            None => x,
+                        }
                     }
                 };
                 both.push((x, r));
@@ -10402,12 +10397,7 @@ impl<'a> Lower<'a> {
                 // This is the ordinary used-SRV route taken by scalar
                 // loads in the regression test (not the picked-view path).
                 // Do not let a later component wrap to byte zero.
-                let at = if k > 0 {
-                    let inside = self.s.m.cmp(c, pred::IUGE, a, addr);
-                    self.begin_guarded(Some(inside))
-                } else {
-                    None
-                };
+                let inside = (k > 0).then(|| self.s.m.cmp(c, pred::IUGE, a, addr));
                 let a = self.at(h, a, 4);
                 let mask = self.s.m.i8(1);
                 let (u, al) = (self.s.m.undef(self.s.t.i32), self.s.m.i32(4));
@@ -10421,6 +10411,10 @@ impl<'a> Lower<'a> {
                 );
                 let x = self.s.m.extract(self.cur, r, 0);
                 let mut x = self.as_int(x);
+                if let Some(inside) = inside {
+                    let zero = self.s.m.i32(0);
+                    x = self.s.m.select(self.cur, inside, x, zero);
+                }
                 if size && root {
                     let (most, zero) = (self.s.m.i32(1 << 20), self.s.m.i32(0));
                     let sane = self.s.m.cmp(self.cur, pred::IULT, x, most);
@@ -10482,15 +10476,13 @@ impl<'a> Lower<'a> {
                     let off = self.s.m.i32(4 * k);
                     let a = self.s.m.bin(c, Bin::Add, addr, off);
                     let b = self.cur;
-                    let at = if k > 0 {
-                        let inside = self.s.m.cmp(b, pred::IUGE, a, addr);
-                        self.begin_guarded(Some(inside))
-                    } else {
-                        None
-                    };
+                    let inside = (k > 0).then(|| self.s.m.cmp(b, pred::IUGE, a, addr));
                     let x = self.cbuffer_dword(h, a);
                     let zero = self.s.m.i32(0);
-                    self.end_guarded(at, &[(x, zero)])[0]
+                    match inside {
+                        Some(inside) => self.s.m.select(b, inside, x, zero),
+                        None => x,
+                    }
                 }
             };
             self.write(inst, Reg::S(code + k as u8), x, None);
