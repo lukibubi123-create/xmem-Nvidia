@@ -76,6 +76,23 @@ else
     else
       say PASS "Resizable BAR" "BAR1 ${bar} MiB"
     fi
+    # PCIe Device Control bit 11: Enable No Snoop. Read-only diagnostic;
+    # some UM/RAM mappings may be incoherent if the GPU bypasses CPU caches.
+    if command -v lspci >/dev/null && command -v setpci >/dev/null; then
+      while read -r bdf _; do
+        [ -n "$bdf" ] || continue
+        ctl=$(sudo -n setpci -s "$bdf" CAP_EXP+8.w 2>/dev/null)
+        if [ -z "$ctl" ]; then
+          [ $brief = 1 ] || say WARN "PCIe No Snoop ($bdf)" "not read (passwordless sudo required): sudo setpci -s $bdf CAP_EXP+8.w"
+        elif (( 0x$ctl & 0x0800 )); then
+          say WARN "PCIe No Snoop ($bdf)" "enabled (Device Control $ctl); possible RAM-mapping coherency issue"
+        else
+          say PASS "PCIe No Snoop ($bdf)" "disabled (Device Control $ctl)"
+        fi
+      done < <(lspci -D -d 10de::0300 2>/dev/null; lspci -D -d 10de::0302 2>/dev/null)
+    else
+      [ $brief = 1 ] || say WARN "PCIe No Snoop" "not checked (install pciutils for lspci/setpci)"
+    fi
   else
     say FAIL "nvidia-smi" "missing: is the NVIDIA driver installed?"
   fi
