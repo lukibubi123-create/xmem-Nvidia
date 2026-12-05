@@ -2353,7 +2353,15 @@ mod host {
             }
             let mut state = XINPUT_STATE::default();
             // SAFETY: room for the state.
-            if unsafe { XInputGetState(slot as u32, &mut state) } != 0 {
+            let status = unsafe { XInputGetState(slot as u32, &mut state) };
+            if status != 0 {
+                // Report once per slot so Proton/XInput exposure can be diagnosed
+                // without flooding the log on the 125 Hz poll loop.
+                static REPORTED_EMPTY: AtomicU32 = AtomicU32::new(0);
+                let bit = 1u32 << slot;
+                if REPORTED_EMPTY.fetch_or(bit, Ordering::Relaxed) & bit == 0 {
+                    tracing::info!(slot, status, "XInput slot is not currently exposed to the game");
+                }
                 // A scripted run with no pad gets a host pad in slot 0: the
                 // title's account screen does not take the stand-in's A.
                 if slot == 0
