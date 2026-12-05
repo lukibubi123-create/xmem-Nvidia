@@ -4727,7 +4727,7 @@ impl<'a> Lower<'a> {
         let base = self.s.m.i32(VIEW_ADDRESSES);
         let byte = self.s.m.bin(c, Bin::Add, byte, base);
         let h = self.s.root_srv_handle(SLOT_STRIDES);
-        let words = self.raw_dwords(h, byte, 2);
+        let words = self.raw_dwords_unchecked(h, byte, 2);
         Ok(Some((words[0], words[1])))
     }
 
@@ -10131,12 +10131,12 @@ impl<'a> Lower<'a> {
     /// computes their offsets in 32-bit registers, and `x - 4` and `x` at
     /// `x = 0` are one dword out of the view and its first one, where one
     /// call from `x - 4` on would read both out of it.
-    fn raw_dwords(&mut self, h: V, addr: V, count: u32) -> Vec<V> {
+    fn raw_dwords_unchecked(&mut self, h: V, addr: V, count: u32) -> Vec<V> {
         self.raw_dwords_inner(h, addr, count, false)
     }
 
     /// The same vector load for an ordinary raw view, whose byte offsets are
-    /// 32-bit. Page-mapped title memory uses raw_dwords instead: its address
+    /// 32-bit. Page-mapped title memory uses raw_dwords_unchecked instead: its address
     /// has a separate 40-bit carry model.
     fn raw_dwords_raw_view(&mut self, h: V, addr: V, count: u32) -> Vec<V> {
         self.raw_dwords_inner(h, addr, count, true)
@@ -10375,11 +10375,12 @@ impl<'a> Lower<'a> {
                 None => self.handle(site, src, false, (11, 0))?,
             };
             if count > 1 && Self::wide_loads() {
-                for (k, x) in if root {
-                    self.raw_dwords(h, addr, count)
+                let dwords = if root {
+                    self.raw_dwords_unchecked(h, addr, count)
                 } else {
                     self.raw_dwords_raw_view(h, addr, count)
-                }.into_iter().enumerate() {
+                };
+                for (k, x) in dwords.into_iter().enumerate() {
                     self.write(inst, Reg::S(code + k as u8), x, None);
                 }
                 return Ok(());
@@ -10420,7 +10421,7 @@ impl<'a> Lower<'a> {
         if let Some(h) = self.constants_raw(site, src)? {
             let page_mapped = super::shader::records() != 0 && matches!(src, Source::Built { .. });
             let words = if page_mapped {
-                self.raw_dwords(h, addr, count)
+                self.raw_dwords_unchecked(h, addr, count)
             } else {
                 self.raw_dwords_raw_view(h, addr, count)
             };
@@ -17591,7 +17592,7 @@ impl<'a> Lower<'a> {
                 let four = self.s.m.i32(4 * k);
                 let a = self.s.m.bin(c, Bin::Add, byte, four);
                 let x = match raw {
-                    Some(_) => self.raw_dwords(h, a, 1)[0],
+                    Some(_) => self.raw_dwords_unchecked(h, a, 1)[0],
                     None => self.cbuffer_dword(h, a),
                 };
                 self.write(inst, Reg::V(reg + k as u8), x, guard);
