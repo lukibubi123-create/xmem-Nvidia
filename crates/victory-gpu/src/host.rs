@@ -4263,7 +4263,7 @@ impl Host {
             // SAFETY: closed lists; the fence is ours.
             let trace_fence = fence_trace();
             let fence_before = unsafe { self.fence.GetCompletedValue() };
-            let flight_started = std::time::Instant::now();
+            let flight_started = trace_fence.then(std::time::Instant::now);
             if trace_fence {
                 tracing::info!(
                     submission = this_submission,
@@ -4278,9 +4278,9 @@ impl Host {
                 image_fence::sending(*submitted);
                 let mut from = 0;
                 for (part, to) in cuts.into_iter().chain([lists.len()]).enumerate() {
-                    let part_started = std::time::Instant::now();
+                    let part_started = trace_fence.then(std::time::Instant::now);
                     self.queue.ExecuteCommandLists(&lists[from..to]);
-                    if trace_fence {
+                    if let Some(part_started) = part_started {
                         tracing::info!(
                             submission = this_submission,
                             fence = *submitted,
@@ -4292,15 +4292,15 @@ impl Host {
                     }
                     from = to;
                 }
-                let signal_started = std::time::Instant::now();
+                let signal_started = trace_fence.then(std::time::Instant::now);
                 let result = self.queue.Signal(&self.fence, *submitted);
                 if trace_fence {
                     tracing::info!(
                         submission = this_submission,
                         fence = *submitted,
-                        signal_ms = signal_started.elapsed().as_secs_f64() * 1000.0,
+                        signal_ms = signal_started.map_or(0.0, |at| at.elapsed().as_secs_f64() * 1000.0),
                         fence_completed = self.fence.GetCompletedValue(),
-                        submit_ms = flight_started.elapsed().as_secs_f64() * 1000.0,
+                        submit_ms = flight_started.map_or(0.0, |at| at.elapsed().as_secs_f64() * 1000.0),
                         "fence trace: queue Signal returned"
                     );
                 }
