@@ -10262,18 +10262,27 @@ impl<'a> Lower<'a> {
                 let b = self.cur;
                 let off = self.s.m.i32(4 * k);
                 let a = self.s.m.bin(b, Bin::Add, addr, off);
+                // The console advances each dword's address without wrapping.
+                // A 32-bit add here would otherwise turn (for example)
+                // 0xFFFF_FFFC + 4 into byte zero and read the first record.
+                // Skip the host load entirely when this component's address
+                // overflows; selecting an out-of-range sentinel is not enough
+                // because a large raw view could legally contain that sentinel.
+                let inside = self.s.m.cmp(b, pred::IUGE, a, addr);
+                let at = self.begin_guarded((k > 0).then_some(inside));
                 let mask = self.s.m.i8(1);
                 let (u, al) = (self.s.m.undef(self.s.t.i32), self.s.m.i32(4));
                 let r = self.s.op(
-                    b,
+                    self.cur,
                     "rawBufferLoad.f32",
                     Attr::ReadOnly,
                     self.s.t.res_ret,
                     139,
                     &[h, a, u, mask, al],
                 );
-                let x = self.s.m.extract(b, r, 0);
+                let x = self.s.m.extract(self.cur, r, 0);
                 let x = self.as_int(x);
+                let x = self.end_guarded(at, &[(x, zero)])[0];
                 raw.push((x, zero));
             }
             let raw = self.end_guarded(at, &raw);
