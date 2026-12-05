@@ -308,3 +308,12 @@ Die Assertion prüft somit nicht die tatsächliche GPU-Synchronisation, sondern 
 - Prüfen, wie der Test unter Wine/vkd3d-proton/NVIDIA den Enhanced-Barrier-Support meldet und welchen Pfad er dort tatsächlich nimmt.
 - Einen kleinen gezielten Test ergänzen oder die bestehende Testassertion so formulieren, dass beide Modi korrekt geprüft werden.
 - Keine Änderung am Feature-Branch vornehmen, bis die erwartete Testsemantik und der Runtime-Pfad bestätigt sind.
+
+
+## Korrektur: Jobs-Panik-Test ist im Diagnose-CI-Lauf erfolgreich
+
+Die zuvor als fehlgeschlagen notierte `jobs::tests::a_panicking_job_reaches_the_caller`-Meldung war eine Fehlinterpretation des Logs. Der Test löst absichtlich Panics in Jobs aus; der Rust-Panic-Hook schreibt diese auch dann ins Log, wenn sie korrekt per `catch_unwind` abgefangen werden. Der Lauf endet ausdrücklich mit:
+
+`test jobs::tests::a_panicking_job_reaches_the_caller ... ok`
+
+Der Test gehört daher **nicht** zur tatsächlichen Fehlerliste dieses CI-Laufs. Die Panikmeldungen sind erwartetes Testverhalten. Frühere Notizen, die ihn als fehlgeschlagen aufführen, sind hiermit korrigiert.
