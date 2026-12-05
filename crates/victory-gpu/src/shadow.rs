@@ -1590,6 +1590,64 @@ pub(crate) fn find(address: u64, len: u64) -> Option<Arc<Shadow>> {
     card_reads(lookup(address, len), address, len)
 }
 
+/// Copies of individual buffer views whose starts do not meet the host
+/// descriptor's element alignment. The copy starts at the view address, so
+/// its host GPU address is naturally aligned and its descriptor starts at 0.
+static EXACT: Mutex<(u64, BTreeMap<(u64, u64), (Arc<Shadow>, u64)>)> =
+    Mutex::new((0, BTreeMap::new()));
+
+/// Keep recent exact views; live users retain their own Arc after eviction.
+const EXACT_KEPT: usize = 1024;
+
+fn exact(address: u64, len: u64) -> Option<Arc<Shadow>> {
+    if len == 0 {
+        return find(address, len);
+    }
+    let mut guard = EXACT.lock().unwrap_or_else(|e| e.into_inner());
+    let (tick, map) = &mut *guard;
+    *tick = tick.wrapping_add(1);
+    if let Some((shadow, used)) = map.get_mut(&(address, len)) {
+        *used = *tick;
+        return Some(shadow.clone());
+    }
+    if map.len() >= EXACT_KEPT
+        && let Some(oldest) = map
+            .iter()
+            .min_by_key(|(_, (_, used))| *used)
+            .map(|(key, _)| *key)
+    {
+        map.remove(&oldest);
+    }
+    let size = len.checked_next_multiple_of(256)?;
+    let (buffer, data) = host()?.shared_buffer(size)?;
+    crate::host::name(&buffer, || format!("aligned title view {address:#x}+{len:#x}"));
+    // SAFETY: a live buffer.
+    let gpu = unsafe { buffer.GetGPUVirtualAddress() };
+    let shadow = Arc::new(Shadow::new(buffer, data, gpu, address, len));
+    map.insert((address, len), (shadow.clone(), *tick));
+    Some(shadow)
+}
+
+/// The host copy used by a view. Raw descriptors require a 16-byte-aligned
+/// base; typed and structured descriptors require their element alignment.
+/// A view that cannot start at that alignment in its parent copy gets an
+/// exact copy whose GPU base is aligned independently.
+pub(crate) fn for_view(
+    shadow: Arc<Shadow>,
+    address: u64,
+    len: u64,
+    alignment: u64,
+) -> Option<Arc<Shadow>> {
+    if alignment == 0
+        || len == 0
+        || shadow.offset_in(address).is_none()
+        || shadow.offset(address).is_multiple_of(alignment)
+    {
+        return Some(shadow);
+    }
+    exact(address, len)
+}
+
 fn card_reads(found: Option<Arc<Shadow>>, address: u64, len: u64) -> Option<Arc<Shadow>> {
     if let Some(shadow) = &found
         && shadow.place.is_some()
