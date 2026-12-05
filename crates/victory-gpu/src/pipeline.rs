@@ -683,9 +683,15 @@ pub(crate) fn is_left_out(this: This) -> bool {
         return false;
     }
     let hashes = left_out_hashes();
+    let skip_skinning = skip_rt_skinning();
+    // The usual path has neither kind of program to leave out. Avoid looking
+    // up the pipeline (and its shader list) on every dispatch in that case.
+    if hashes.is_empty() && !skip_skinning {
+        return false;
+    }
     let shaders = &pipeline(this).shaders;
-    (!hashes.is_empty() && shaders.iter().any(|shader| hashes.contains(&shader.hash)))
-        || (skip_rt_skinning()
+    hashes.iter().any(|hash| shaders.iter().any(|shader| hash == &shader.hash))
+        || (skip_skinning
             && shaders.iter().any(|shader| FEEDS_BUILDER.contains(&shader.hash.as_str()))
             && {
                 SKINNING_LEFT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
