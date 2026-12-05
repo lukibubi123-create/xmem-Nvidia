@@ -48,7 +48,10 @@ for dev in /sys/bus/pci/devices/*; do
   fi
 done
 for k in $(env | grep -o '^VICTORY_[A-Z0-9_]*'); do unset "$k"; done
-export VICTORY_BVH_BUILDER=1 VICTORY_BVH_IN_PLACE=1
+# Ray tracing off by default: the title's rays cost ~10 ms a frame here (+3-6 fps
+# without them) and the light estimate stands in for them (crates/victory-gpu/src/ambient.rs).
+# VICTORY_BVH_BUILDER=1 (in run.conf or on the command line) turns it on.
+export VICTORY_BVH_BUILDER=0 VICTORY_BVH_IN_PLACE=1
 # NVIDIA: the layer gives the descriptor heap's embedded samplers the same
 # places every run, so the driver's cache keeps pipelines with static samplers
 # (nvidia/README.md; VICTORY_UM_SAMPLER_PLACES= empty: not).

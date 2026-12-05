@@ -883,20 +883,104 @@ pub(crate) struct Views {
     pub(crate) depth_size: [u32; 2],
 }
 
+/// The other side for an A/B in one run
+/// (`VICTORY_AMBIENT_B=<share>[,<most>[,<air>]]` with
+/// `VICTORY_AB=<s>,VICTORY_AMBIENT_B`): in the phases where that switch is on,
+/// the estimate's share, the top of the title's leftover light and the air's
+/// cap are these instead of `VICTORY_AMBIENT`'s, `VICTORY_AMBIENT_MOST`'s and
+/// `VICTORY_AMBIENT_AIR`'s (0 or none: as those). The air's cap only counts
+/// where the air's pass runs, i.e. with `VICTORY_AMBIENT_AIR` above 0. Without the
+/// A/B switch it does nothing. A measuring aid for the settings of the stand-in
+/// without rays, so that both sides are seen in the same scene.
+#[allow(clippy::type_complexity)]
+fn other_side() -> Option<(f32, Option<f32>, Option<f32>)> {
+    static SET: OnceLock<Option<(f32, Option<f32>, Option<f32>)>> = OnceLock::new();
+    let set = *SET.get_or_init(|| {
+        let text = std::env::var("VICTORY_AMBIENT_B").ok()?;
+        let mut parts = text.split(',').map(|p| p.trim().parse::<f32>().ok().filter(|v| v.is_finite()));
+        let level = parts.next().flatten().filter(|v| *v > 0.0)?;
+        let most = parts.next().flatten().filter(|v| *v >= 1.0);
+        let air = parts.next().flatten().filter(|v| *v > 0.0);
+        tracing::info!(level, ?most, ?air, "the stand-in's other side for the A/B (VICTORY_AMBIENT_B)");
+        Some((level, most, air))
+    });
+    set.filter(|_| crate::ab::pick("VICTORY_AMBIENT_B") == Some(true))
+}
+
+/// What came of a dispatch of a role's program while the stand-in is on.
+#[derive(Clone, Copy)]
+pub(crate) enum Outcome {
+    /// The stand-in's passes were recorded after it.
+    Ran,
+    /// No light of a frame kept yet (the radiance program has not run).
+    NotKept,
+    /// A setting leaves this role out (its share, cap or switch is 0).
+    Setting,
+    /// The stand-in's own passes could not be made.
+    NoPass,
+    /// The program's tables hold no view at the places the stand-in reads.
+    Tables,
+    /// The view there is another image (format, size or kind).
+    Image,
+}
+
+const ROLES: usize = 8;
+const OUTCOMES: usize = 6;
+
+/// Dispatches per role and outcome since the last line.
+static COUNTS: [[std::sync::atomic::AtomicU32; OUTCOMES]; ROLES] =
+    [const { [const { std::sync::atomic::AtomicU32::new(0) }; OUTCOMES] }; ROLES];
+
+/// Counts a dispatch of `role`'s program; false, for the skipping paths.
+pub(crate) fn count(role: Role, outcome: Outcome) -> bool {
+    COUNTS[role as usize][outcome as usize].fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    matches!(outcome, Outcome::Ran)
+}
+
+/// With the frame line: per frame over `frames`, how often each role's
+/// program was followed by the stand-in and why not otherwise. Nothing while
+/// no role's program ran.
+pub(crate) fn line(frames: f64) {
+    const NAMES: [&str; ROLES] = [
+        "resolve", "radiance", "air", "miss", "hits", "reflected", "reflected-alpha", "reflected-in",
+    ];
+    let mut parts = Vec::new();
+    for (name, counts) in NAMES.iter().zip(&COUNTS) {
+        let n = counts.each_ref().map(|c| c.swap(0, std::sync::atomic::Ordering::Relaxed));
+        if n.iter().all(|&v| v == 0) {
+            continue;
+        }
+        const WHY: [&str; OUTCOMES] =
+            ["ran", "no frame kept", "by setting", "no pass", "no view", "other image"];
+        let said: Vec<String> = WHY
+            .iter()
+            .zip(n)
+            .filter(|&(_, v)| v > 0)
+            .map(|(why, v)| format!("{:.1} {why}", v as f64 / frames))
+            .collect();
+        parts.push(format!("{name} {}", said.join(", ")));
+    }
+    if !parts.is_empty() {
+        tracing::info!("light stand-in per frame: {}", parts.join("; "));
+    }
+}
+
 /// After the title's program of that role, in `list` with the program's view
 /// heap set. Replaces the list's compute root signature and pipeline; false
 /// if it recorded nothing.
 pub(crate) fn after(list: &HostList, role: Role, views: &Views) -> bool {
     use std::sync::atomic::Ordering;
-    let Some(pass) = pass() else { return false };
+    let Some(pass) = pass() else {
+        return count(role, Outcome::NoPass);
+    };
     let (level, constant) = if role == Role::Miss {
         let Some(settings) = specular() else {
-            return false;
+            return count(role, Outcome::Setting);
         };
         settings
     } else {
         match set() {
-            Set::Off => return false,
+            Set::Off => return count(role, Outcome::Setting),
             Set::Estimate(level) => (level, 0.0f32),
             Set::Constant(level) => (0.0, level),
         }
@@ -905,25 +989,25 @@ pub(crate) fn after(list: &HostList, role: Role, views: &Views) -> bool {
         && (constant == 0.0 || role == Role::Miss)
         && !KEPT.load(Ordering::Relaxed)
     {
-        return false;
+        return count(role, Outcome::NotKept);
     }
     if role == Role::Air && (constant > 0.0 || air() == 0.0) {
-        return false;
+        return count(role, Outcome::Setting);
     }
     if matches!(role, Role::Reflected | Role::ReflectedIn)
         && (constant > 0.0 || reflect_cap() == 0.0)
     {
-        return false;
+        return count(role, Outcome::Setting);
     }
     if role == Role::ReflectedAlpha
         && (constant > 0.0 || reflect_cap() == 0.0 || !reflect_see_through())
     {
-        return false;
+        return count(role, Outcome::Setting);
     }
     let surface = match role {
         Role::Miss => match &pass.reflection {
             Some(p) => p,
-            None => return false,
+            None => return count(role, Outcome::NoPass),
         },
         Role::Reflected | Role::ReflectedIn => &pass.hold,
         Role::ReflectedAlpha => &pass.hold_f,
@@ -950,12 +1034,25 @@ pub(crate) fn after(list: &HostList, role: Role, views: &Views) -> bool {
     words[6] = views.depth_size[0];
     words[7] = views.depth_size[1];
     words[8] = follow(role).to_bits();
-    let (least, most) = bounds();
+    let (least, mut most) = bounds();
+    let mut air_cap = air();
+    if constant == 0.0
+        && role != Role::Miss
+        && let Some((other, other_most, other_air)) = other_side()
+    {
+        words[0] = other.to_bits();
+        if let Some(m) = other_most
+            && !crate::pipeline::builder_runs()
+        {
+            most = m;
+        }
+        air_cap = other_air.unwrap_or(air_cap);
+    }
     words[9] = most.to_bits();
     words[15] = least.to_bits();
     let cap_val = match role {
         Role::Reflected | Role::ReflectedAlpha | Role::ReflectedIn => reflect_cap(),
-        _ => air(),
+        _ => air_cap,
     };
     words[10] = cap_val.to_bits();
     words[11] = u32::from(crate::lightprobe::on());
@@ -1024,7 +1121,7 @@ pub(crate) fn after(list: &HostList, role: Role, views: &Views) -> bool {
             }
         }
     }
-    true
+    count(role, Outcome::Ran)
 }
 
 #[cfg(test)]

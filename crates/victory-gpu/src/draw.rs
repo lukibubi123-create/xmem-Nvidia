@@ -282,6 +282,10 @@ struct Window {
 /// The most records clamped in one pass ([`windows`]).
 const WINDOW_MOST: u64 = 64;
 
+/// Dispatches of the structure builder dropped while it does not run, since
+/// the last line (part of `DROPPED`).
+static BUILDER_LEFT: AtomicU64 = AtomicU64::new(0);
+
 /// Since the last line: indirect executions with arguments in place, those
 /// clamped alone for it, and the 1 MiB ranges they came from (diagnostics).
 static IN_PLACE_INDIRECT: [AtomicU64; 2] = [const { AtomicU64::new(0) }; 2];
@@ -304,6 +308,18 @@ fn in_place_indirect(arguments: u64, kind: u32) {
 /// With the frame line: indirect executions with arguments in place per
 /// frame over `frames`, and the ranges most of them came from.
 pub(crate) fn in_place_indirect_line(frames: f64) {
+    crate::ambient::line(frames);
+    let [builder, skinning] = [
+        BUILDER_LEFT.swap(0, Ordering::Relaxed),
+        crate::pipeline::SKINNING_LEFT.swap(0, Ordering::Relaxed),
+    ];
+    if builder + skinning > 0 {
+        tracing::info!(
+            "without rays, per frame: {:.1} dispatches of the structure builder dropped (in the frame line's dropped), {:.1} of its skinning left out",
+            builder as f64 / frames,
+            skinning as f64 / frames
+        );
+    }
     #[cfg(feature = "diagnostics")]
     crate::indirect::batch::line(frames);
     #[cfg(feature = "diagnostics")]
@@ -4027,6 +4043,7 @@ impl State {
         // The ray-tracing structure builder's stages run all or none.
         if crate::pipeline::is_builder(self.pipeline as This) && !crate::pipeline::builder_runs() {
             DROPPED.fetch_add(1, Ordering::Relaxed);
+            BUILDER_LEFT.fetch_add(1, Ordering::Relaxed);
             #[cfg(feature = "diagnostics")]
             {
                 crate::pipeline::note_why(
@@ -4181,6 +4198,7 @@ impl State {
                     .reflection_image(t, crate::ambient::MISS_LIGHT)
                     .map(|(r, _, _)| r);
                 if self.reflection_miss.is_none() {
+                    crate::ambient::count(role, crate::ambient::Outcome::Image);
                     once!(program = %p.name, "no verified opaque reflection target at the miss");
                 }
             }
@@ -4196,7 +4214,7 @@ impl State {
             });
             let Some((of, image)) = found else {
                 once!(program = %p.name, "no stand-in for VICTORY_AMBIENT_REFLECT_IN: matching UAV not found");
-                return false;
+                return crate::ambient::count(role, crate::ambient::Outcome::Tables);
             };
             let run_role = if of.Format.0 == 42 {
                 Role::ReflectedIn
@@ -4231,7 +4249,7 @@ impl State {
         };
         let (Some((of, image)), Some((seen, depth))) = (image, depth) else {
             once!(?role, "no stand-in for the indirect light: other tables");
-            return false;
+            return crate::ambient::count(role, crate::ambient::Outcome::Tables);
         };
         let format = if matches!(role, Role::Resolve | Role::Reflected) {
             42
@@ -4248,7 +4266,7 @@ impl State {
                 format = of.Format.0,
                 "no stand-in for the indirect light: another image"
             );
-            return false;
+            return crate::ambient::count(role, crate::ambient::Outcome::Image);
         }
         crate::ambient::after(
             list,
@@ -4302,26 +4320,27 @@ impl State {
         miss: &ID3D12Resource,
     ) -> bool {
         use crate::ambient::{HIT_DEPTH, HIT_LIGHT, Role, Views};
+        use crate::ambient::{Outcome, count};
         let Some((target, image, size)) = self.reflection_image(t, HIT_LIGHT) else {
             once!("no verified opaque reflection target at the screen hits");
-            return false;
+            return count(Role::ScreenHits, Outcome::Image);
         };
         if target.as_raw() != miss.as_raw() {
-            return false;
+            return count(Role::ScreenHits, Outcome::Image);
         }
         let Some((camera, _)) = self.bound_reflection(t, ResourceType::Srv, HIT_DEPTH) else {
             once!("screen hits have no camera depth resource");
-            return false;
+            return count(Role::ScreenHits, Outcome::Tables);
         };
         let d = unsafe { camera.GetDesc() };
         let format = match d.Format.0 {
             19 => 21,
             39 => 41,
             44 => 46,
-            _ => return false,
+            _ => return count(Role::ScreenHits, Outcome::Image),
         };
         let Ok(width) = u32::try_from(d.Width) else {
-            return false;
+            return count(Role::ScreenHits, Outcome::Image);
         };
         if d.Dimension != D3D12_RESOURCE_DIMENSION_TEXTURE2D
             || d.DepthOrArraySize != 1
@@ -4330,11 +4349,11 @@ impl State {
             || width.abs_diff(size[0].saturating_mul(2)) > 1
             || d.Height.abs_diff(size[1].saturating_mul(2)) > 1
         {
-            return false;
+            return count(Role::ScreenHits, Outcome::Image);
         }
         let (title, heap) = self.view_heap();
         let Some(slot) = heap.dynamic(1) else {
-            return false;
+            return count(Role::ScreenHits, Outcome::Tables);
         };
         self.dynamic
             .push((std::ptr::from_ref(title) as usize, slot, 1));
