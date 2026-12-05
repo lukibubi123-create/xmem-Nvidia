@@ -460,7 +460,10 @@ fn clamp_into(
 ) -> bool {
     let around = around(list, || list.indirect_state(dst), true);
     let recorded = record_clamp(c, &list.list, dst, around, budget, src, count, spec, ahead);
-    if recorded && matches!(around, Around::States(_)) {
+    if recorded {
+        // The precise-barrier path orders the clamp with enhanced barriers,
+        // but the list still needs to track the scratch buffer as indirect
+        // readable so the next clamp and list close use the right state.
         list.indirect_readable(dst);
     }
     recorded
