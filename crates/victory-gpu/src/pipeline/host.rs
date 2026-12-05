@@ -1522,7 +1522,10 @@ mod tests {
         let sub = Sub21(
             21,
             D3D12_DEPTH_STENCIL_DESC1 {
-                DepthEnable: false.into(),
+                // D3D12 evaluates depth bounds as part of depth testing;
+                // keep depth testing enabled but make the ordinary compare
+                // unconditional so only the bounds can reject the fragment.
+                DepthEnable: true.into(),
                 DepthWriteMask: D3D12_DEPTH_WRITE_MASK_ZERO,
                 DepthFunc: D3D12_COMPARISON_FUNC_ALWAYS,
                 DepthBoundsTestEnable: true.into(),
