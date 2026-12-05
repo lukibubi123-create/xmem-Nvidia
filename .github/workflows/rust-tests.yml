@@ -55,6 +55,11 @@ jobs:
           VICTORY_SHADER_OPT: 127
         run: cargo test --locked -p victory-shader picked_scalar_buffer_load_does_not_wrap_component_offsets
 
+      - name: Test wide vector-load chunk wraparound
+        env:
+          VICTORY_SHADER_OPT: 127
+        run: cargo test --locked -p victory-shader scalar_buffer_loads_read_the_same_dwords_one_call_or_four
+
       - name: Test texture upload bookkeeping
         run: cargo test --locked -p victory-gpu an_unsubmitted_whole_copy_does_not_hide_the_title_upload
 
