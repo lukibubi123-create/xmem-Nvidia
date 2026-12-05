@@ -78,12 +78,11 @@ This is the durable handoff for future agent sessions. Read it before investigat
 
 ## Current next actions
 
-1. Finish source-level coverage review for raw-buffer offset handling: add focused tests for the cbuffer scalar route and inspect the separate `raw_dwords`/`WIDE` path. Keep the 40-bit root-memory/page-directory address model separate.
-2. On the user's PikaOS + NVIDIA driver 620 machine, verify the Proton Experimental / VKD3D-Proton log recognizes `small_vram_rebar` and activates the expected ReBAR mapping.
-3. Run the existing `test_layer` against the target NVIDIA driver; distinguish this from hosted compile/link CI.
-4. Only after those focused checks, exercise gameplay and compare transfer/frametime behavior with the ReBAR path active. Avoid repeated long game starts for shader compiler iterations.
-5. Test ordinary input, then input recording/replay. Keep both tape variables unset for normal play.
-6. Benchmark Group 1.1 with telemetry disabled and enabled on the same reproducible route; account for the opt-in instrumentation overhead.
+1. Verify `small_vram_rebar` in the user's Proton Experimental / NVIDIA 620 environment from VKD3D-Proton logs; confirm the option is recognized and the ReBAR path is active.
+2. Run the existing `test_layer` against the target NVIDIA driver; distinguish this from hosted compile/link CI.
+3. Only after those focused checks, exercise gameplay and compare transfer/frametime behavior with the ReBAR path active. Avoid repeated long game starts for shader compiler iterations.
+4. Test ordinary input, then input recording/replay. Keep both tape variables unset for normal play.
+5. Benchmark Group 1.1 with telemetry disabled and enabled on the same reproducible route; account for the opt-in instrumentation overhead.
 
 ## Progress log
 
@@ -188,5 +187,16 @@ This is the durable handoff for future agent sessions. Read it before investigat
 
 - PR #32 merged the structured-buffer large-index overflow fix. Its conservative boundary remains documented in `nvidia/README.md`: structured raw-buffer byte offsets at or above 2 GiB are treated as out of range until a windowed-descriptor or equivalent 64-bit strategy exists.
 - PR #33 merged the multi-dword scalar raw-buffer component-offset overflow fix. It guards both the raw SRV/picked-view and raw constant-buffer scalar lowering routes. The regression `multi_dword_scalar_buffer_load_does_not_wrap_component_offsets` directly exercises the raw SRV route with a sentinel at byte zero and an in-range control. The user confirmed PR #33 CI was green.
-- The scalar cbuffer route and the separate `raw_dwords`/`WIDE` vector path still need independent regression coverage. Root-memory and `resource::MEMORY` page-directory accesses use a different 40-bit address model and must be investigated separately.
-- No game launch or target Proton/Linux/NVIDIA runtime validation is claimed for PR #33. The next integration check remains verification of `small_vram_rebar` in the user's Proton Experimental / NVIDIA 620 environment; do not confuse hosted CI with target-runtime evidence.
+- At the time of this PR #33 entry, the cbuffer scalar and `raw_dwords`/`WIDE` paths were still open coverage items. PR #35 below subsequently added the guards and focused regression coverage for those ordinary raw-view/CBV paths. The 40-bit root-memory and `resource::MEMORY` page-directory address model remains separate.
+- PR #33's shader/HLE CI did not constitute target Proton/Linux/NVIDIA runtime validation; that remains a separate integration check.
+
+
+## Raw-buffer component-offset overflow — completed 2026-12-05
+
+- PR #33 fixed the scalar raw SRV/picked-view and raw constant-buffer component-offset wraparound.
+- PR #35 completed the remaining ordinary raw-view coverage and guards. In `crates/victory-shader/src/emit/lower.rs`, the `raw_dwords` helper now has checked and unchecked variants: ordinary raw views use the checked path; known-bounded/single-dword reads and the separate 40-bit page-mapped title-memory path retain the unchecked path appropriate to their address contract.
+- The vector path detects 32-bit wrap in later components and chunk starts, combining the check with the existing length test where possible. Result masking is branchless; the first component of the first chunk avoids an additional wrap comparison.
+- Dynamic CBV fallback component addresses are guarded; constant CBV component-offset overflow is resolved to zero at translation time. Scalar component zero avoids an unnecessary runtime comparison.
+- Regression coverage added for dynamic CBV fallback, CBV raw-twin, dynamically picked CBV/raw-twin views, and WIDE used-SRV/picked-view/vector chunk-wrap paths. WIDE-specific tests run in fresh processes with `VICTORY_SHADER_OPT=127`.
+- User confirmed PR #35 CI was all green and merged it on 2026-12-05 (merge commit `5ada52a01b822a152a8117ad708f2aef911180b6`). No game launch or target Proton/Linux/NVIDIA runtime validation is claimed; those remain separate integration checks.
+- The 40-bit root-memory / `resource::MEMORY` page-directory address model remains intentionally distinct from ordinary 32-bit raw-view byte offsets. The structured-buffer 2 GiB conservative boundary from PR #32 is also unchanged.

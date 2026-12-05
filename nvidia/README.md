@@ -73,27 +73,37 @@ part (counted as `split`/`unaligned` in the layer's log line).
 
 ## Shaders and pipelines
 
-## Multi-dword scalar raw-buffer offsets
+## Multi-dword raw-buffer and constant-buffer offsets
 
-A scalar load such as `s_buffer_load_dwordx2` forms the address of each
-component by adding 4-byte increments to its base byte offset. Those additions
-must not wrap in 32-bit arithmetic: at `0xFFFFFFFC`, the second component
-would otherwise alias byte offset zero.
+A scalar load such as `s_buffer_load_dwordx2` forms each component address by
+adding 4-byte increments to its base byte offset. Those additions must not
+wrap in 32-bit arithmetic: at `0xFFFFFFFC`, the second component would
+otherwise alias byte offset zero.
 
-PR #33 guards the component-address additions in both the raw SRV/picked-view
-and raw constant-buffer scalar lowering routes. Later components are loaded
-only when the computed address has not wrapped below the base; otherwise the
-result is zero. The regression test
-`multi_dword_scalar_buffer_load_does_not_wrap_component_offsets` uses a tiny
-raw SRV with a sentinel at byte zero and checks both the wrapping case and an
-in-range control. PR #33 was merged after green CI (2026-12-05).
+PR #33 guards scalar component-address additions in the raw SRV/picked-view
+and raw constant-buffer routes. PR #35 completes the remaining ordinary
+raw-view and CBV paths:
 
-This regression directly exercises the raw SRV scalar route; the corresponding
-constant-buffer guard is not independently covered by that test. The separate
-`raw_dwords` / `WIDE` vector path and 40-bit title-memory page-mapped paths
-remain distinct coverage items. CI translation tests do not establish runtime
-behavior on Proton, the project's vkd3d-proton fork, or the Linux NVIDIA driver.
-See [the investigation record](../docs/raw-buffer-offset-overflow.md).
+- ordinary raw-view `raw_dwords` vector loads check later component addresses
+  and later four-dword chunk starts for 32-bit wrap;
+- dynamic CBV fallback component addresses are guarded, while constant CBV
+  component-offset overflow is resolved to zero during translation;
+- the picked-view, used-SRV, CBV fallback and raw-twin routes have regression
+  coverage, including WIDE-specific vector chunk-wrap coverage.
+
+The guards are designed to keep the common case inexpensive: component zero
+avoids an overflow comparison, vector wrap checks are combined with existing
+bounds checks where available, and read-only load results are masked to zero
+without adding per-component GPU control-flow branches. Known-bounded and
+single-dword reads retain the unchecked helper. Page-mapped title-memory
+reads keep their separate 40-bit address/carry model; they are not ordinary
+32-bit raw views.
+
+PRs #33 and #35 were merged after the user confirmed green CI (2026-12-05).
+These are shader/HLE regression tests, not game-runtime validation. They do
+not establish behavior on Proton, the project's pinned vkd3d-proton fork, or
+the Linux NVIDIA driver. See
+[the investigation record](../docs/raw-buffer-offset-overflow.md).
 
 ## Large structured-buffer offsets
 
