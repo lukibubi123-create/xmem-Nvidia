@@ -45,10 +45,15 @@ jobs:
 
       # WIDE is opt-in and shader_opt() is cached per process. Run the
       # overflow regression in a fresh process with the vector-load pass on.
-      - name: Test wide raw-buffer offset overflow
+      - name: Test wide used-SRV raw-buffer offset overflow
         env:
           VICTORY_SHADER_OPT: 127
         run: cargo test --locked -p victory-shader multi_dword_scalar_buffer_load_does_not_wrap_component_offsets
+
+      - name: Test wide picked-view raw-buffer offset overflow
+        env:
+          VICTORY_SHADER_OPT: 127
+        run: cargo test --locked -p victory-shader picked_scalar_buffer_load_does_not_wrap_component_offsets
 
       - name: Test texture upload bookkeeping
         run: cargo test --locked -p victory-gpu an_unsubmitted_whole_copy_does_not_hide_the_title_upload
