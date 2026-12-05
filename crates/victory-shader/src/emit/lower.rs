@@ -10132,6 +10132,17 @@ impl<'a> Lower<'a> {
     /// `x = 0` are one dword out of the view and its first one, where one
     /// call from `x - 4` on would read both out of it.
     fn raw_dwords(&mut self, h: V, addr: V, count: u32) -> Vec<V> {
+        self.raw_dwords_inner(h, addr, count, false)
+    }
+
+    /// The same vector load for an ordinary raw view, whose byte offsets are
+    /// 32-bit. Page-mapped title memory uses raw_dwords instead: its address
+    /// has a separate 40-bit carry model.
+    fn raw_dwords_raw_view(&mut self, h: V, addr: V, count: u32) -> Vec<V> {
+        self.raw_dwords_inner(h, addr, count, true)
+    }
+
+    fn raw_dwords_inner(&mut self, h: V, addr: V, count: u32, check_wrap: bool) -> Vec<V> {
         let c = self.cur;
         let (u, al) = (self.s.m.undef(self.s.t.i32), self.s.m.i32(4));
         let mut out = Vec::with_capacity(count as usize);
@@ -10158,12 +10169,30 @@ impl<'a> Lower<'a> {
             for k in 0..n {
                 let x = self.s.m.extract(c, r, k);
                 let mut x = self.as_int(x);
-                if let (Some(len), true) = (len, k > 0) {
+                let check_len = len.is_some() && k > 0;
+                if check_wrap || check_len {
+                    // Check against the original base, not merely start:
+                    // a later four-dword chunk can itself have wrapped.
+                    // Including the last byte also catches an unaligned dword
+                    // whose four-byte span crosses the 32-bit boundary.
                     let reach = self.s.m.i32(4 * k + 3);
                     let end = self.s.m.bin(c, Bin::Add, start, reach);
-                    let inside = self.s.m.cmp(c, pred::IULT, end, len);
-                    let zero = self.s.m.i32(0);
-                    x = self.s.m.select(c, inside, x, zero);
+                    let mut inside = if check_wrap {
+                        Some(self.s.m.cmp(c, pred::IUGE, end, addr))
+                    } else {
+                        None
+                    };
+                    if let Some(len) = len.filter(|_| k > 0) {
+                        let in_len = self.s.m.cmp(c, pred::IULT, end, len);
+                        inside = Some(match inside {
+                            Some(no_wrap) => self.s.m.bin(c, Bin::And, no_wrap, in_len),
+                            None => in_len,
+                        });
+                    }
+                    if let Some(inside) = inside {
+                        let zero = self.s.m.i32(0);
+                        x = self.s.m.select(c, inside, x, zero);
+                    }
                 }
                 out.push(x);
             }
@@ -10255,7 +10284,7 @@ impl<'a> Lower<'a> {
             let mut raw = Vec::new();
             let wide = Self::wide_loads();
             if wide {
-                let dwords = self.raw_dwords(h, addr, count);
+                let dwords = self.raw_dwords_raw_view(h, addr, count);
                 raw.extend(dwords.into_iter().map(|x| (x, zero)));
             }
             for k in 0..if wide { 0 } else { count } {
@@ -10298,7 +10327,7 @@ impl<'a> Lower<'a> {
             };
             let mut both = Vec::new();
             let dwords = if as_raw {
-                self.raw_dwords(h, addr, raw.len() as u32)
+                self.raw_dwords_raw_view(h, addr, raw.len() as u32)
             } else {
                 Vec::new()
             };
@@ -10346,7 +10375,11 @@ impl<'a> Lower<'a> {
                 None => self.handle(site, src, false, (11, 0))?,
             };
             if count > 1 && Self::wide_loads() {
-                for (k, x) in self.raw_dwords(h, addr, count).into_iter().enumerate() {
+                for (k, x) in if root {
+                    self.raw_dwords(h, addr, count)
+                } else {
+                    self.raw_dwords_raw_view(h, addr, count)
+                }.into_iter().enumerate() {
                     self.write(inst, Reg::S(code + k as u8), x, None);
                 }
                 return Ok(());
@@ -10385,7 +10418,13 @@ impl<'a> Lower<'a> {
             return Ok(());
         }
         if let Some(h) = self.constants_raw(site, src)? {
-            for (k, x) in self.raw_dwords(h, addr, count).into_iter().enumerate() {
+            let page_mapped = super::shader::records() != 0 && matches!(src, Source::Built { .. });
+            let words = if page_mapped {
+                self.raw_dwords(h, addr, count)
+            } else {
+                self.raw_dwords_raw_view(h, addr, count)
+            };
+            for (k, x) in words.into_iter().enumerate() {
                 self.write(inst, Reg::S(code + k as u8), x, None);
             }
             return Ok(());
@@ -10402,30 +10441,37 @@ impl<'a> Lower<'a> {
         let mut rows: HashMap<u32, V> = HashMap::new();
         for k in 0..count {
             let x = match constant {
-                Some(base) => {
-                    let byte = base + 4 * k;
-                    let row = match rows.get(&(byte >> 4)) {
-                        Some(&r) => r,
-                        None => {
-                            let ri = self.s.m.i32(byte >> 4);
-                            let r = self.s.op(
-                                c,
-                                "cbufferLoadLegacy.i32",
-                                Attr::ReadOnly,
-                                self.s.t.cbuf_ret,
-                                59,
-                                &[h, ri],
-                            );
-                            rows.insert(byte >> 4, r);
-                            r
-                        }
-                    };
-                    self.s.m.extract(c, row, (byte >> 2) & 3)
-                }
+                Some(base) => match base.checked_add(4 * k) {
+                    Some(byte) => {
+                        let row = match rows.get(&(byte >> 4)) {
+                            Some(&r) => r,
+                            None => {
+                                let ri = self.s.m.i32(byte >> 4);
+                                let r = self.s.op(
+                                    c,
+                                    "cbufferLoadLegacy.i32",
+                                    Attr::ReadOnly,
+                                    self.s.t.cbuf_ret,
+                                    59,
+                                    &[h, ri],
+                                );
+                                rows.insert(byte >> 4, r);
+                                r
+                            }
+                        };
+                        self.s.m.extract(c, row, (byte >> 2) & 3)
+                    }
+                    None => self.s.m.i32(0),
+                },
                 None => {
                     let off = self.s.m.i32(4 * k);
                     let a = self.s.m.bin(c, Bin::Add, addr, off);
-                    self.cbuffer_dword(h, a)
+                    let b = self.cur;
+                    let inside = self.s.m.cmp(b, pred::IUGE, a, addr);
+                    let at = self.begin_guarded((k > 0).then_some(inside));
+                    let x = self.cbuffer_dword(h, a);
+                    let zero = self.s.m.i32(0);
+                    self.end_guarded(at, &[(x, zero)])[0]
                 }
             };
             self.write(inst, Reg::S(code + k as u8), x, None);
