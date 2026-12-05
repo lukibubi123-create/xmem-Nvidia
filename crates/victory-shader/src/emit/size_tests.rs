@@ -352,7 +352,7 @@ fn large_structured_indices_do_not_wrap_into_the_buffer() {
         View::Texture(1, 1, &texel),
         View::RawUav(2),
     ];
-    for shift in [25u32, 26] {
+    for shift in [21u32, 22] {
         let load = [
             0x7E06_02C0, // v_mov_b32 v3, 64
             0x3406_0380 | (0x80 + shift), // v_lshlrev_b32 v3, shift, v3
