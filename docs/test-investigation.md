@@ -347,3 +347,35 @@ Die beiden Tests rufen in ihrem Setup kein `use_pipeline_cache(dir)` auf und ste
 Da `DIR` und `LIBRARY` globale `OnceLock`s sind, muss das Test-Setup die Initialisierungsreihenfolge und Parallelität berücksichtigen. Ein bloßes kurzes Sleep wäre keine robuste Lösung.
 
 Das ist kein nachgewiesener Shader-, Mesh-Shader-, Depth-Bounds- oder NVIDIA-Treiberfehler.
+
+
+## Resource-Test: Assertion vor Abschluss der asynchronen Thin-List-Übersetzung (2026-12-05)
+
+Betroffen:
+- `resource::tests::buffer_data_reaches_the_host_texture` (`resource.rs:4512`)
+
+### Was der Test erwartet
+
+Der Test erstellt eine Title-Texture und einen Title-Buffer, zeichnet einen `CopyTextureRegion`-Upload auf, reicht die Command List über die Queue ein und erwartet danach, dass die Host-Texture-Kopie von mehr als zwei `Arc`-Referenzen gehalten wird. Eine davon soll laut Kommentar aus der Upload-List stammen und die Texture bis zum Reset am Leben halten.
+
+### Tatsächlicher Pfad
+
+- `list::new_list()` prüft unter Windows `thin::on()`.
+- `thin::on()` liefert `true`, sobald ein Host-GPU-Gerät existiert; die Title-List wird daher zunächst nur als Stream aufgezeichnet und hat selbst keine direkte `HostList`.
+- `queue::execute()` reicht diese Recording über `queue::behind::submit()` asynchron an die Übersetzungs-/Submission-Lane weiter und kehrt zurück.
+- Erst der Hintergrundpfad übersetzt den Stream auf eine eigene Host-List. Dort führt `copy_texture_region()` schließlich `ensure_state()` aus; `HostList::transition()` legt dabei die `Arc`-Referenz in der State-Map der Host-List ab.
+- Der Test fragt den `Arc`-Zähler unmittelbar nach `queue::execute()` ab und ruft davor weder `queue::behind::drain()` noch eine andere sichtbare Synchronisation mit der Übersetzung auf.
+
+### Vorläufige Erklärung
+
+Die Assertion kann vor der Übersetzung des eingereichten Streams laufen. Dann hält die Host-List die Texture noch nicht, und `host_copy(image)` sieht nur die Referenz des Title-Resources plus die temporäre Referenz des Aufrufs: `strong_count == 2`. Das passt exakt zum beobachteten Fehler `strong_count > 2`.
+
+Das ist eine **Test-Synchronisationslücke/Race**, kein bisher belegter Fehler beim Texture-Upload oder VRAM-Room-Management. Die Änderung der `room()`-Policy erklärt den Fehler nicht: Der Diagnose-Lauf mit wiederhergestellter Upstream-Room-Logik scheiterte an derselben Assertion.
+
+### Noch zu verifizieren
+
+- Vor der Arc-Assertion die Submission-Lane explizit drainen/warten und prüfen, ob der Test dann besteht.
+- Alternativ den Test so strukturieren, dass er auf die konkrete Übersetzung/Submission wartet, statt auf eine zeitlich angenommene Hintergrundaktion.
+- Danach weiterhin den tatsächlichen Readback-Inhalt prüfen; die Arc-Assertion allein beweist keine korrekten Upload-Bytes.
+
+Noch keine Produktionscodeänderung abgeleitet.
