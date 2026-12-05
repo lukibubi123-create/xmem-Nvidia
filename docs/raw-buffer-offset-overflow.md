@@ -12,7 +12,7 @@ The structured-buffer fix merged in PR #32 protects the structured element-index
 
 ## Code paths inspected
 
-### `Lower::raw_dwords` — primary candidate
+### `Lower::raw_dwords` — separate wide-load candidate
 
 File: `crates/victory-shader/src/emit/lower.rs`
 
@@ -29,11 +29,17 @@ This is a concrete arithmetic weakness in the guard, but it is not yet proof tha
 
 Relevant call sites include scalar buffer loads of multiple dwords in `Lower::smem`, including raw descriptor paths and the `constants_raw` path. The helper is also used to read the host's slot-stride table.
 
-### `s_buffer_load_dwordxN` — default scalar path
+### `s_buffer_load_dwordxN` — default scalar path and confirmed failure
 
-In `Lower::smem`, when the optional `WIDE` shader optimization is disabled (the default), a multi-dword scalar load loops over components and forms each address as `addr + 4 * k` before calling `at(h, a, 4)`. That addition is 32-bit. For `addr = 0xFFFFFFFC`, component 1 wraps to zero and its independent range check can accept the start of a small view. This is a more direct candidate than the vector-load-only path above and is the first regression target.
+In `Lower::smem`, when the optional `WIDE` shader optimization is disabled (the default), the `picked` raw-view branch loops over components and forms each address as `addr + 4 * k` before issuing a raw load. That addition is 32-bit and the branch originally did not guard overflow.
 
-A focused test is being added to `size_tests.rs`: it uses `s_buffer_load_dwordx2`, a dynamic scalar offset of `0xFFFFFFFC`, and a tiny raw SRV whose first dword is 77. The required result is zero for both components; the same instruction at offset zero must still return the in-range control values.
+The regression test in `size_tests.rs` uses `s_buffer_load_dwordx2`, a dynamic scalar offset of `0xFFFFFFFC`, and a tiny raw SRV whose first dword is 77. CI reproduced the defect exactly: the result was `[0, 77]` rather than `[0, 0]`. This proves that the second component wrapped to byte zero in this lowering path. The same instruction at offset zero is the in-range control and must return `[77, 88]`.
+
+### First fix candidate
+
+The failing path is the `picked` raw-view branch in `Lower::smem`, not `Lower::raw_dwords`. The production fix candidate now checks `a >= addr` after adding each positive component offset. For components after the first, the host load is placed in a guarded block and the outside value is zero. This avoids relying on a magic out-of-range sentinel, which could be a valid offset for a sufficiently large raw view. CI must verify the regression and unchanged in-range control.
+
+The `WIDE` path, `raw_dwords`, and root-memory paths remain separate follow-up work.
 
 ### `Lower::at` — shared range helper
 
@@ -59,7 +65,7 @@ The test should cover:
 - the same path with one-, two-, and four-dword loads where the ISA/test harness permits;
 - both WARP and hardware execution where available, with the actual adapter reported (a WARP request may resolve to hardware).
 
-The exact instruction encoding and descriptor route must be verified before relying on the test. The test must demonstrably lower through `Lower::raw_dwords`; merely testing `buffer_load_dword` or the already-fixed structured-index path is not sufficient.
+The exact instruction encoding and descriptor route are verified by the failing CI run: the test reached the default scalar `picked` raw-view branch in `Lower::smem`. The wide-load and root-memory paths are not covered by this test and need separate tests.
 
 ## Non-goals for the first change
 
@@ -70,8 +76,8 @@ The exact instruction encoding and descriptor route must be verified before rely
 
 ## Acceptance criteria
 
-1. A regression test proves that the selected shader path reaches `Lower::raw_dwords`.
+1. The regression test proves that the default scalar raw-view path reaches the vulnerable lowering.
 2. The test fails against the vulnerable lowering and passes with the fix.
-3. The fix rejects wrapped component ends as out of range without changing valid in-range multi-dword reads.
+3. The fix skips wrapped component loads without changing valid in-range multi-dword reads.
 4. Existing shader/HLE and GPU test suites pass in CI.
-5. This document is updated with the final code path, behavior, test results, and any remaining size limitation.
+5. This document records the remaining wide-load and root-memory coverage gaps.
