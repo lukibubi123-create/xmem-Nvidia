@@ -262,7 +262,14 @@ fn the_record_count_of_a_structured_buffer_nothing_reads() {
     let shader = build(&words, (4, 16)).expect("translates");
     let (data, texel) = ([0u32; 12], [[0.0; 4]; 1]);
     // The runtime makes structured views raw.
-    let views = [View::Cbv(&data), View::Texture(1, 1, &texel), View::RawUav(2)];
+    let views = [
+        View::Buffer {
+            data: &data,
+            stride: Stride::Raw,
+        },
+        View::Texture(1, 1, &texel),
+        View::RawUav(2),
+    ];
     for (label, got) in run(&shader, &views) {
         assert_eq!(got[..2], [3, 0], "{label}");
     }
@@ -429,10 +436,7 @@ fn multi_dword_cbuffer_load_does_not_wrap_component_offsets() {
         .expect("translates");
     let (data, texel) = ([77u32, 88, 99, 111], [[0.0; 4]; 1]);
     let views = [
-        View::Buffer {
-            data: &data,
-            stride: Stride::Raw,
-        },
+        View::Cbv(&data),
         View::Texture(1, 1, &texel),
         View::RawUav(2),
     ];
@@ -629,12 +633,12 @@ fn picked_scalar_buffer_load_does_not_wrap_component_offsets() {
             0xBE87_0380, // s_mov_b32 s7, 0
             0xBE8C_03FF, // s_mov_b32 s12, 32: descriptor slot 1
             32,
-            0xF40C_0203, // s_load_dwordx8 s[8:15], s[6:7], s12 (heap descriptor)
+            0xF408_0203, // s_load_dwordx4 s[8:11], s[6:7], s12 (heap buffer descriptor)
             0x1800_0000,
             0xBE8D_03FF, // s_mov_b32 s13, dynamic byte offset
             offset,
-            0xF424_010D, // s_buffer_load_dwordx2 s[4:5], s[8:11], s13
-            0x1800_0000,
+            0xF424_0104, // s_buffer_load_dwordx2 s[4:5], s[8:11], s13
+            0x1A00_0000,
         ];
         [TABLE, &words, STORE].concat()
     };
