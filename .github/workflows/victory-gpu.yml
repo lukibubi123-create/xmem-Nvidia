@@ -27,18 +27,18 @@ jobs:
       - name: Cache Cargo dependencies and build output
         uses: Swatinem/rust-cache@v2
 
-      - name: Isolate descriptor tests that failed in the full run
+      - name: Isolate the six failing tests from the full run
         env:
           RUST_BACKTRACE: full
         shell: pwsh
         run: |
           $tests = @(
-            "descriptor::host::tests::a_structured_view_made_raw_passes_the_host_check",
-            "descriptor::host::tests::raw_twins_show_the_views_bytes",
-            "descriptor::host::tests::slots_held_for_lack_of_room_come_back_when_there_is_room",
-            "descriptor::host::tests::views_off_their_elements_are_told",
-            "descriptor::tests::views_at_new_addresses_add_no_entries",
-            "descriptor::tests::views_die_with_their_resource"
+            "indirect::tests::host_list_reuses_and_grows_scratch_across_submissions",
+            "indirect::tests::host_list_window_executions_need_no_barrier_of_their_own",
+            "pipeline::host::tests::a_mesh_pipeline_loads_from_the_library",
+            "pipeline::host::tests::depth_bounds_pipeline_loads_and_filters_draws",
+            "resource::tests::buffer_data_reaches_the_host_texture",
+            "watch::tests::the_rest_of_the_one_asking_has_a_number_of_its_own"
           )
           foreach ($test in $tests) {
             Write-Host "===== Isolated test: $test ====="
