@@ -1425,6 +1425,16 @@ fn twinned(view: &View) -> bool {
 /// The buffer the view at `start` is made on: `shadow`, the one its buffer
 /// has, or the same memory from further in where the view is off that one's
 /// elements ([`off_elements`]).
+fn view_alignment((stride, raw, format): (u32, bool, u32)) -> Option<u64> {
+    if raw {
+        Some(RAW_ALIGN)
+    } else if stride > 0 {
+        Some(u64::from(stride))
+    } else {
+        crate::resource::element(format).map(|(bytes, _)| bytes)
+    }
+}
+
 fn view_home(
     shadow: std::sync::Arc<crate::shadow::Shadow>,
     start: u64,
@@ -3958,18 +3968,18 @@ pub(crate) fn buffer_copy(
         && address - base < width.max(1)
         && let Some(shadow) = crate::shadow::find(base, width)
     {
-        return Some((
-            view_home(shadow, address, view_elements(view)?),
-            address,
-            len,
-        ));
+        let kind = view_elements(view)?;
+        let alignment = view_alignment(kind)?;
+        let home = view_home(shadow, address, kind);
+        let shadow = crate::shadow::for_view(home, address, len, alignment)?;
+        return Some((shadow, address, len));
     }
     let shadow = crate::shadow::find(address, len)?;
-    Some((
-        view_home(shadow, address, view_elements(view)?),
-        address,
-        len,
-    ))
+    let kind = view_elements(view)?;
+    let alignment = view_alignment(kind)?;
+    let home = view_home(shadow, address, kind);
+    let shadow = crate::shadow::for_view(home, address, len, alignment)?;
+    Some((shadow, address, len))
 }
 
 /// [`buffer_range`] of an unordered access view of memory at `base`.
@@ -4290,7 +4300,10 @@ fn buffer_srv(
         own.Flags.0 & D3D12_BUFFER_SRV_FLAG_RAW.0 != 0,
         desc.Format.0 as u32,
     );
+    let alignment = view_alignment(kind)?;
+    let view_len = u64::from(own.NumElements).checked_mul(unit)?;
     let home = view_home(shadow.clone(), start, kind);
+    let home = crate::shadow::for_view(home, start, view_len, alignment)?;
     if !std::sync::Arc::ptr_eq(&home, &shadow) {
         // Its own bytes: it begins where they do.
         offset = if home.in_place() {
@@ -4444,7 +4457,10 @@ fn buffer_uav(
         own.Flags.0 & D3D12_BUFFER_UAV_FLAG_RAW.0 != 0,
         desc.Format.0 as u32,
     );
+    let alignment = view_alignment(kind)?;
+    let view_len = u64::from(own.NumElements).checked_mul(unit)?;
     let home = view_home(shadow.clone(), start, kind);
+    let home = crate::shadow::for_view(home, start, view_len, alignment)?;
     let mut address = address;
     if !std::sync::Arc::ptr_eq(&home, &shadow) {
         // Its own bytes: it begins where they do.
@@ -6382,3 +6398,18 @@ mod tests {
         assert_eq!(heap.dynamic(2), None);
     }
 }
+
+
+/// The alignment selected for a host buffer view is the API's raw alignment
+/// for raw views, and the element/stride alignment for other views.
+#[cfg(test)]
+mod view_alignment_tests {
+    use super::{RAW_ALIGN, view_alignment};
+
+    #[test]
+    fn raw_views_use_the_d3d12_sixteen_byte_alignment() {
+        assert_eq!(view_alignment((0, true, 0)), Some(RAW_ALIGN));
+        assert_eq!(view_alignment((12, false, 0)), Some(12));
+    }
+}
+
