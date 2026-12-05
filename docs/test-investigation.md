@@ -16,6 +16,14 @@ Für jeden roten Test dokumentieren wir:
 
 Keine Tests pauschal deaktivieren. Keine Produktionsänderung allein aufgrund eines roten Tests. Die Feature-Branch bleibt während der Untersuchung unverändert.
 
+## Laufzeit-Zielplattform: Linux + Wine/Proton + Vulkan-Layer
+
+Wichtige Einordnung für alle folgenden Bewertungen: **Das NVIDIA-Projekt ist kein Windows-NVIDIA-Port. Es ist ausdrücklich ein Linux-Projekt.** Der README beschreibt, dass NVIDIA-Treiberspeicher über dma-buf exportiert, per `mremap` an die Titel-Adressen gelegt und über `nvidia/um-layer/` mit Sparse Buffers in die GPU-Sicht eingebunden wird. Der Vulkan-Layer ist laut README zwingend; ohne ihn startet der xmem-Pfad nicht. Windows ist ausdrücklich keine Zielplattform. Siehe [NVIDIA-README](https://github.com/CrumbleCode/VIctory-xmem-Nvidia#how-it-gets-past-the-memory-wall).
+
+Das Parent-Projekt verfolgt denselben Linux-/Wine-/vkd3d-proton-Ansatz, ursprünglich mit AMD/RADV statt NVIDIA-Layer. Proton ist die getestete Laufzeit; der Parent-README erlaubt alternativ System-Wine, baut aber weiterhin vkd3d-proton. Für unsere Untersuchung ist deshalb nicht „native Windows mit NVIDIA“ die Referenz, sondern die tatsächliche Übersetzungskette **D3D12-Anwendung → Wine/vkd3d-proton → Vulkan → NVIDIA Vulkan-Treiber + xmem-Layer**.
+
+Die GitHub-Windows-CI ist trotzdem nützlich, um Rust-Unit-Tests reproduzierbar auszuführen. Sie bildet aber weder diese Linux-Laufzeitkette noch den NVIDIA-Vulkan-Layer ab. Ein Windows-CI-Fehler beweist daher zunächst nur eine fehlerhafte Test-/Code-Invariante in diesem Testprozess – nicht automatisch einen Fehler im realen Linux-GPU-Pfad.
+
 ## Baseline: Upstream ist nicht grün
 
 Getestet wurde der unveränderte Quellcode des NVIDIA-Upstreams auf Windows GitHub Actions:
@@ -68,6 +76,8 @@ Die PR-Begründung erklärt, **warum der Autor die Tests geändert hat**, aber n
 
 #### Technischer Gegencheck: D3D12 verlangt 16 Byte für Raw-Views
 
+Microsofts DirectX-Spezifikation dokumentiert für die D3D12-Eingabesemantik ausdrücklich 16 Byte bei Raw-SRV-Offsets. Das ist weiterhin relevant, aber **nicht allein die abschließende Antwort für dieses Projekt**: Die reale Laufzeit ist Wine/vkd3d-proton und übersetzt diese D3D12-Deskriptoren in Vulkan-Deskriptoren. Wir müssen deshalb prüfen, wie vkd3d-proton den Raw-Offset abbildet und ob der NVIDIA-UM-Layer zusätzliche Annahmen oder Anpassungen an dieser Descriptor-Route hat.
+
 Microsofts DirectX-Spezifikation dokumentiert ausdrücklich:
 
 - Bei `D3D12_BUFFER_SRV_FLAG_RAW` muss der Offset 16-Byte-ausgerichtet sein.
@@ -79,7 +89,7 @@ Quellen:
 - [Microsoft DirectX: Tight Placed Resource Alignment](https://microsoft.github.io/DirectX-Specs/d3d/D3D12TightPlacedResourceAlignment.html)
 - [Microsoft Learn: D3D12_BUFFER_SRV](https://learn.microsoft.com/en-us/windows/win32/api/d3d12/ns-d3d12-d3d12_buffer_srv)
 
-Das ist nicht nur eine theoretische Randbedingung: Im NVIDIA-Fork steht im Kommentar von `buffer_view_ok`, dass Raw-Views bei 16 Byte beginnen müssen. Auch `twin_window`, `move_raw` und mehrere Kommentare beschreiben diese 16-Byte-Grenze. Der Code verwendet aber `RAW_ALIGN = 4`:
+Das ist nicht nur eine theoretische Randbedingung: Im NVIDIA-Fork steht im Kommentar von `buffer_view_ok`, dass Raw-Views bei 16 Byte beginnen müssen. Der Kommentar kann aber aus dem gemeinsamen D3D12-Code stammen und belegt noch nicht, dass die Vulkan-Backend-Route denselben Offset unverändert als Vulkan-Descriptor-Offset verwendet. Auch `twin_window`, `move_raw` und mehrere Kommentare beschreiben diese 16-Byte-Grenze. Der Code verwendet aber `RAW_ALIGN = 4`:
 
 - `raw_window` akzeptiert damit Startoffsets, die nur auf 4 Byte ausgerichtet sind.
 - `buffer_view_ok` prüft `first * 4` gegen 4 statt 16.
@@ -88,7 +98,7 @@ Das ist nicht nur eine theoretische Randbedingung: Im NVIDIA-Fork steht im Komme
 
 Ein Raw-SRV mit `FirstElement = 1` entspricht einem Byteoffset von 4. Das ist nach dem dokumentierten D3D12-Raw-View-Vertrag nicht 16-Byte-ausgerichtet. Die Parent-Teständerung, die genau diesen Fall akzeptiert, ist deshalb **kein ausreichender Beleg für gültiges D3D12-Verhalten**. Dass die frühere Implementierung 4 Byte ausdrücklich an den aktiven Unified-Memory-Pfad band, ist ein Hinweis auf eine beabsichtigte Sonderbehandlung – aber noch keine Erklärung, wie diese mit der D3D12-API-Anforderung vereinbar sein soll.
 
-**Aktueller Zwischenstand:** Die Historie zeigt: Die Tests wurden bewusst an die 4-Byte-Implementierung angepasst, weil diese im Linux-/vkd3d-proton-Stack des Forks auf einer RX 7900 XT verwendet wurde und die strengeren 16-Byte-Tests dort fehlschlugen. Das ist ein konkreter, reproduzierter Grund für die Teständerung – aber kein Nachweis für native Windows-/NVIDIA-Kompatibilität. Gleichzeitig dokumentiert Microsoft 16 Byte für D3D12-Raw-Views, und der aktuelle Code kann 4-Byte-Offsets bis zum Raw-SRV/UAV-Erzeugungspfad durchreichen. Wir haben damit einen echten Zielkonflikt zwischen beobachtetem vkd3d-proton-Verhalten und dokumentiertem D3D12-Vertrag. Ohne Windows-Treiber-Test dürfen wir weder die 4-Byte- noch die 16-Byte-Variante pauschal als universell richtig erklären.
+**Aktueller Zwischenstand:** Die Historie zeigt: Die Tests wurden bewusst an die 4-Byte-Implementierung angepasst, weil diese im Linux-/Wine-/vkd3d-proton-Stack des Forks auf einer RX 7900 XT verwendet wurde und die strengeren 16-Byte-Tests dort fehlschlugen. Das ist ein konkreter, reproduzierter Grund für die Teständerung auf der tatsächlichen Projektplattform. Microsofts D3D12-Vertrag nennt zwar 16 Byte; wir dürfen daraus aber nicht direkt folgern, dass die 4-Byte-Variante im konkreten Wine/vkd3d-proton/Vulkan-Pfad falsch ist. Entscheidend ist, wie vkd3d-proton die D3D12-FirstElement-Angabe in Vulkan-Descriptor-Offsets und Shader-Adressierung übersetzt – und ob der NVIDIA-Layer diese Route beeinflusst. Das ist noch offen.
 
 Noch zu prüfen: ob alle betroffenen Pfade tatsächlich D3D12-Raw-SRV/UAV-Deskriptoren erzeugen, wie die Unified-Memory-Sonderbehandlung gedacht war und ob ein anderer Offset-/Copy-Schritt die API-Anforderung erfüllt. Erst danach entscheiden wir über `RAW_ALIGN` und die Tests.
 
@@ -160,3 +170,8 @@ Der gemergte [PR #191](https://github.com/lobomfz/VIctory-xmem/pull/191) ist die
 
 **Antwort auf die Frage „Warum haben sie die Tests gelockert?“:** Weil die strengen Tests auf ihrem Linux-/vkd3d-proton-Testsystem fünf Fehler meldeten und sie die Tests an das bereits vorhandene Fork-Verhalten bzw. an die Eigenheiten dieses Stacks anpassen wollten. Die Änderung war test-only. Für Raw-Alignment ist damit noch nicht geklärt, ob 4 Byte auch auf nativem Windows-D3D12 mit NVIDIA-Treibern zulässig sind. Der PR liefert dafür ausdrücklich keinen Nachweis.
 
+
+
+#### Korrektur der Plattform-Einordnung
+
+Die vorherige Formulierung, die 4-Byte-Änderung sei vor allem „nicht auf Windows/NVIDIA getestet“, setzt den falschen Zielmaßstab. Das Projekt ist Linux-only; die PR testete genau den Linux-/Wine-/vkd3d-proton-Pfad, wenn auch auf AMD/RADV. Was fehlt, ist ein Test auf dem **NVIDIA-Linux-Pfad mit `nvidia/um-layer`**, nicht ein nativer Windows-Test. Unsere Windows-GitHub-Actions-Läufe sind Unit-Test-Diagnostik, keine Simulation dieses Laufzeit-Stacks.
