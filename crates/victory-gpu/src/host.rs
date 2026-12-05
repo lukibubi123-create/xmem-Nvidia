@@ -93,6 +93,12 @@ fn retired() -> std::sync::MutexGuard<'static, std::collections::VecDeque<(u64, 
 static STARTED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 static FINISHED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
+/** Opt-in trace of the host queue/fence hand-off (VICTORY_FENCE_TRACE=1). */
+fn fence_trace() -> bool {
+    static TRACE: OnceLock<bool> = OnceLock::new();
+    *TRACE.get_or_init(|| std::env::var_os("VICTORY_FENCE_TRACE").is_some_and(|v| v == "1"))
+}
+
 /// A retired object, dropped on whatever thread finishes the submission.
 #[allow(dead_code)]
 enum Retired {
@@ -3136,6 +3142,15 @@ fn relay_worker() {
             Ok(items) => host.relay_land(items),
             Err(target) => {
                 let waiting = crate::clock::Instant::now();
+                let fence_completed_before = unsafe { host.fence.GetCompletedValue() };
+                if fence_trace() {
+                    tracing::info!(
+                        target,
+                        completed = fence_completed_before,
+                        pending_flights = line().line.iter().filter(|l| matches!(l, Late::Run(_))).count(),
+                        "fence trace: relay wait begin"
+                    );
+                }
                 #[cfg(feature = "diagnostics")]
                 let _card = crate::timeline::card_wait(Some(target));
                 // SAFETY: the host's fence and this thread's event.
@@ -3150,6 +3165,15 @@ fn relay_worker() {
                         })
                     }
                 };
+                if fence_trace() {
+                    tracing::info!(
+                        target,
+                        completed = unsafe { host.fence.GetCompletedValue() },
+                        wait_ms = waiting.elapsed().as_secs_f64() * 1000.0,
+                        failed = failed.is_some(),
+                        "fence trace: relay wait end"
+                    );
+                }
                 // Reported, and tried again: nothing lands by it, as the
                 // fence's value is read anew above. (The 1st, 2nd, 4th, 8th
                 // ... failure, so that the log does not fill.)
@@ -4217,14 +4241,50 @@ impl Host {
                 .filter_map(|&n| firsts.get(n).copied())
                 .collect();
             // SAFETY: closed lists; the fence is ours.
+            let trace_fence = fence_trace();
+            let fence_before = unsafe { self.fence.GetCompletedValue() };
+            let flight_started = std::time::Instant::now();
+            if trace_fence {
+                tracing::info!(
+                    submission = this_submission,
+                    fence = *submitted,
+                    fence_completed = fence_before,
+                    lists = lists.len(),
+                    parts = cuts.len() + 1,
+                    "fence trace: flight submit begin"
+                );
+            }
             let signalled = unsafe {
                 image_fence::sending(*submitted);
                 let mut from = 0;
-                for to in cuts.into_iter().chain([lists.len()]) {
+                for (part, to) in cuts.into_iter().chain([lists.len()]).enumerate() {
+                    let part_started = std::time::Instant::now();
                     self.queue.ExecuteCommandLists(&lists[from..to]);
+                    if trace_fence {
+                        tracing::info!(
+                            submission = this_submission,
+                            fence = *submitted,
+                            part,
+                            lists = to - from,
+                            execute_ms = part_started.elapsed().as_secs_f64() * 1000.0,
+                            "fence trace: ExecuteCommandLists returned"
+                        );
+                    }
                     from = to;
                 }
-                self.queue.Signal(&self.fence, *submitted)
+                let signal_started = std::time::Instant::now();
+                let result = self.queue.Signal(&self.fence, *submitted);
+                if trace_fence {
+                    tracing::info!(
+                        submission = this_submission,
+                        fence = *submitted,
+                        signal_ms = signal_started.elapsed().as_secs_f64() * 1000.0,
+                        fence_completed = self.fence.GetCompletedValue(),
+                        submit_ms = flight_started.elapsed().as_secs_f64() * 1000.0,
+                        "fence trace: queue Signal returned"
+                    );
+                }
+                result
             };
             #[cfg(feature = "diagnostics")]
             spans::sent();
