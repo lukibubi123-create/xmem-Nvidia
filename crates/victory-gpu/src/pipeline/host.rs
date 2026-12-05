@@ -1333,6 +1333,22 @@ mod tests {
 
     use super::*;
 
+    /// Give the pipeline-library tests a real, persistent cache directory.
+    /// The writer stores pipelines asynchronously, so tests flush it before
+    /// asking the library to load the pipeline they just created.
+    fn enable_pipeline_cache() {
+        static ONCE: std::sync::Once = std::sync::Once::new();
+        ONCE.call_once(|| {
+            let dir = std::env::temp_dir().join(format!(
+                "victory-pipeline-tests-{}",
+                std::process::id()
+            ));
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(&dir).unwrap();
+            super::super::library::use_pipeline_cache(dir);
+        });
+    }
+
     /// A triangle mesh shader of our own and a pixel shader for it.
     const MS: &str = "struct V { float4 p : SV_Position; };
         [outputtopology(\"triangle\")] [numthreads(1, 1, 1)]
@@ -1382,6 +1398,7 @@ mod tests {
     /// not compiled again (a stream without a topology never loads).
     #[test]
     fn a_mesh_pipeline_loads_from_the_library() {
+        enable_pipeline_cache();
         let Some(host) = host() else {
             return; // no host GPU here
         };
@@ -1404,6 +1421,7 @@ mod tests {
         g.targets.RTFormats[0] = DXGI_FORMAT_R8G8B8A8_UNORM;
         let name = super::super::library::name("mesh test", &root_blob, &[&ms, &ps], &g.describe());
         mesh_pipeline(&host.device, &root, code(&ms), code(&ps), &g, false, &name).expect("made");
+        super::super::library::save(true);
         let loaded = super::super::library::LOADED.load(Ordering::Relaxed);
         mesh_pipeline(&host.device, &root, code(&ms), code(&ps), &g, false, &name)
             .expect("made again");
@@ -1479,6 +1497,7 @@ mod tests {
     /// `OMSetDepthBounds` (including across a command-list cut).
     #[test]
     fn depth_bounds_pipeline_loads_and_filters_draws() {
+        enable_pipeline_cache();
         let Some(host) = host() else {
             return;
         };
@@ -1503,7 +1522,10 @@ mod tests {
         let sub = Sub21(
             21,
             D3D12_DEPTH_STENCIL_DESC1 {
-                DepthEnable: false.into(),
+                // D3D12 evaluates depth bounds as part of depth testing;
+                // keep depth testing enabled but make the ordinary compare
+                // unconditional so only the bounds can reject the fragment.
+                DepthEnable: true.into(),
                 DepthWriteMask: D3D12_DEPTH_WRITE_MASK_ZERO,
                 DepthFunc: D3D12_COMPARISON_FUNC_ALWAYS,
                 DepthBoundsTestEnable: true.into(),
@@ -1544,6 +1566,7 @@ mod tests {
         );
         let pso = graphics_depth_bounds_pipeline(&host.device, &root, &desc, g.depth1(), &name)
             .expect("depth-bounds PSO made");
+        super::super::library::save(true);
         let loaded = super::super::library::LOADED.load(Ordering::Relaxed);
         graphics_depth_bounds_pipeline(&host.device, &root, &desc, g.depth1(), &name)
             .expect("depth-bounds PSO made again");
