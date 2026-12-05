@@ -175,3 +175,52 @@ Der gemergte [PR #191](https://github.com/lobomfz/VIctory-xmem/pull/191) ist die
 #### Korrektur der Plattform-Einordnung
 
 Die vorherige Formulierung, die 4-Byte-Änderung sei vor allem „nicht auf Windows/NVIDIA getestet“, setzt den falschen Zielmaßstab. Das Projekt ist Linux-only; die PR testete genau den Linux-/Wine-/vkd3d-proton-Pfad, wenn auch auf AMD/RADV. Was fehlt, ist ein Test auf dem **NVIDIA-Linux-Pfad mit `nvidia/um-layer`**, nicht ein nativer Windows-Test. Unsere Windows-GitHub-Actions-Läufe sind Unit-Test-Diagnostik, keine Simulation dieses Laufzeit-Stacks.
+
+
+## Neue Hypothese: NVIDIA 620.73.04 und 32-Bit-Raw-Buffer-Offsets
+
+### Ausgangspunkt
+
+Die NVIDIA-README dokumentiert einen treiberabhängigen Face-Network-Fehler: Unter 620.73 sehen die Lippen vorgeschürzt und nach vorne verschoben aus, unter 615.71.09 nicht. Laut README wurde der Fehler auf die Programme des Face-Netzwerks eingegrenzt. Drei Einzelhypothesen wurden bereits separat getestet und nicht bestätigt: Rundung bei der Übersetzung von 16-Bit-Floats, die 32-Lane-Wave-Formen und der 16-Bit-Typed-Buffer-Pfad.
+
+Zusätzlich gibt es einen konkreten, unabhängigen Befund aus einem anderen VIctory-Codezweig: [PR #542 – „Shaders: keep buffer offsets below 2 GiB“](https://github.com/Marvisak/VIctory/pull/542) beschreibt unter Linux + Wine + vkd3d-proton + NVIDIA 620.73.04 einen Fehler bei Raw-Buffer-Zugriffen. Die dort dokumentierten synthetischen GPU-Tests reproduzieren 32-Bit-Offset-Wraparound: Bei einem Raw-Dwordx4-Zugriff nahe `0xFFFFFFFC` kann die Adressberechnung für eine spätere Komponente in 32 Bit zurück auf einen niedrigen Offset überlaufen, während die Robustness-Prüfung den Zugriff nicht wie erwartet verwirft. Der PR beschreibt außerdem falsche Ergebnisse bei strukturierten Zugriffen mit großen Strides/Indizes. Das ist ein konkreter Treiber-/Shader-Backend-Befund auf derselben Treiberversion wie der Face-Network-Fehler, aber noch kein Nachweis, dass das Face-Network genau diesen Zugriff ausführt.
+
+Quellen:
+- [NVIDIA-Fork README – Tested on / Known problems](https://github.com/CrumbleCode/VIctory-xmem-Nvidia)
+- [VIctory PR #542 – 32-Bit-Offset-Grenzen und synthetische GPU-Reproduktion](https://github.com/Marvisak/VIctory/pull/542)
+
+### Bezug zu den fehlgeschlagenen Unit-Tests
+
+Die bisher bekannten roten Tests wurden anhand ihrer tatsächlichen Assertions und des jeweiligen Fehlerpunkts eingeordnet:
+
+| Test | Tatsächlicher Fehlerpunkt | Bezug zur 32-Bit-Raw-Offset-Hypothese |
+|---|---|---|
+| `descriptor::host::tests::a_structured_view_made_raw_passes_the_host_check` | Host-seitige Prüfung, ob eine strukturierte View als Raw-View darstellbar ist | **Indirekt denkbar, aber nicht belegt.** Der Test prüft Alignment/Descriptor-Regeln, nicht große Offsets oder Shader-Arithmetik. |
+| `descriptor::host::tests::raw_twins_show_the_views_bytes` | Berechnung des Bytefensters einer Raw-Twin-View | **Indirekt denkbar, aber nicht belegt.** Die geprüften Beispielwerte liegen weit unter 2 GiB; kein 32-Bit-Wraparound wird getestet. |
+| `descriptor::host::tests::views_off_their_elements_are_told` | Host-seitige Alignment-/Elementgrenzen | **Kein direkter Bezug.** Die Assertion betrifft die 16-Byte-Grenze, nicht die Breite der Shader-Offset-Arithmetik. |
+| `descriptor::tests::views_die_with_their_resource` | Test-Fixture dereferenziert einen künstlichen ungültigen Resource-Pointer und verursacht Access Violation | **Kein erkennbarer Bezug.** Der Absturz liegt im CPU-seitigen Resource-/COM-Pointer-Pfad. |
+| `indirect::tests::host_list_reuses_and_grows_scratch_across_submissions` | `indirect_state` liefert `COMMON` statt `INDIRECT_ARGUMENT`; Assertion erfolgt vor der späteren Ausführung | **Kein direkter Bezug.** Resource-State-Verfolgung, nicht das Ergebnis eines Raw-Buffer-Loads. |
+| `indirect::tests::host_list_window_executions_need_no_barrier_of_their_own` | Ebenfalls Resource-State-Assertion | **Kein direkter Bezug** aus demselben Grund. |
+| `resource::tests::buffer_data_reaches_the_host_texture` | Erwartete zusätzliche `Arc`-Referenz auf die Host-Textur-Kopie fehlt | **Kein erkennbarer Bezug.** Host-seitige Besitz-/Lifetime-Erwartung; kein Shader-Offset. |
+| `pipeline::host::tests::a_mesh_pipeline_loads_from_the_library` | Pipeline-Erzeugung/Laden aus der Library | **Nicht belegt.** Könnte allgemein von Shader-/Treiberverhalten abhängen, aber der Fehler ist kein beobachteter Buffer-Read. |
+| `pipeline::host::tests::depth_bounds_pipeline_loads_and_filters_draws` | Pipeline-Erzeugung und Filterung | **Nicht belegt.** Kein nachgewiesener Raw-Buffer-Zugriff am Fehlerpunkt. |
+| `jobs::tests::a_panicking_job_reaches_the_caller` | Panik-/Worker-Thread-Verhalten | **Kein Bezug erkennbar.** |
+| `watch::tests::the_rest_of_the_one_asking_has_a_number_of_its_own` | CPU-seitige Watch-/Zuordnungsinvariante | **Kein Bezug erkennbar.** |
+
+Wichtig: Die beiden `indirect`-Tests enthalten zwar später Compute-Ausführung und Buffer-Zugriffe, aber die dokumentierten fehlgeschlagenen Assertions prüfen bereits vorher den Resource-State. Deshalb wäre es falsch, den Testfehler als Reproduktion des NVIDIA-Offset-Bugs zu bezeichnen.
+
+### Vorläufige Bewertung
+
+1. **Face-Network-Fehler:** Die Hypothese ist plausibel und sollte priorisiert untersucht werden. Gleiche NVIDIA-Treiberversion, Linux/Wine/vkd3d-proton und ein konkret reproduzierter Fehler bei Raw-Offset-Arithmetik bilden eine sinnvolle Verbindung. Noch fehlt der Nachweis, dass die Face-Network-Programme betroffene Raw-/Structured-Buffer-Zugriffe mit entsprechend großen oder überlaufgefährdeten Offsets ausführen.
+2. **Descriptor-Cluster:** Die Raw-Alignment-Tests berühren zwar Raw-Views, prüfen aber andere Eigenschaften. 4-/16-Byte-Alignment ist nicht dasselbe wie 32-Bit-Überlauf bei Offsets nahe 4 GiB. Ein Zusammenhang wäre erst belegt, wenn ein konkreter Descriptor-Pfad die problematische Shader-Adressierung erzeugt.
+3. **Übrige Unit-Tests:** Nach dem aktuellen Fehlerpunkt gibt es keinen belastbaren Hinweis auf denselben Mechanismus. Diese Tests bleiben separate Untersuchungsfälle.
+
+### Nächste technische Prüfungen
+
+- Die Face-Network-Programme und ihre Ressourcenbindungen identifizieren: Raw SRV/UAV, StructuredBuffer oder TypedBuffer; tatsächliche Descriptor-Basis, Stride, Index und Byteoffset feststellen.
+- Shader-/DXIL-/SPIR-V-Dumps auf `VK_NV_raw_access_chains`, `OpRawAccessChainNV`, Robustness-Modi und 32-Bit-Zwischenarithmetik untersuchen.
+- Den synthetischen Fall aus PR #542 auf der konkreten NVIDIA-Konfiguration reproduzieren oder dessen Test-/Fix-Implementierung mit dem in diesem Fork verwendeten Shader-Emitter vergleichen.
+- Wenn die Face-Network-Offsets nachweislich weit unter den problematischen Grenzen bleiben, die 32-Bit-Wraparound-Hypothese für diesen Fehler zurückstufen.
+- Für die Unit-Tests keine Änderungen ableiten, solange ihre jeweiligen Fehlerursachen nicht separat belegt sind.
+
+**Status:** Hypothese dokumentiert; gleicher Treiber und ein reproduzierter verwandter Raw-Buffer-Fehler gefunden. Ein kausaler Zusammenhang mit den deformierten Lippen ist noch nicht nachgewiesen. Ein Zusammenhang mit den bisher roten Unit-Tests ist nach der Prüfung ihrer Fehlerpunkte derzeit unwahrscheinlich.
