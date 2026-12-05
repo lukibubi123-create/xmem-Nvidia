@@ -63,3 +63,32 @@ Der exakte Upstream-Baseline-Lauf war ebenfalls nicht grün. Diese Fehler sind d
 ## Teststatus / Freigabekriterium
 
 **Noch kein Test läuft.** Ein Testlauf wird erst als gestartet gemeldet, wenn ein konkreter CI-Run oder lokaler Testprozess nachweislich gestartet wurde. Ein Fix gilt nicht als fertig, nur weil er kompiliert: SRV- und UAV-Pfade, Dateninitialisierung, Refresh, Writeback und Lebensdauer müssen zusammen geprüft sein.
+
+
+## Vertiefter Abgleich mit Referenz-PR #3540
+
+Die Referenz-PR-Diffansicht ist inzwischen ausgewertet: [VIctory PR #3540 – Files changed](https://gf.openbay.app/Marvisak/VIctory/pulls/3540/files).
+
+Daraus ist die entscheidende Semantik jetzt klarer:
+
+- `copy_alignment(element, raw)` wählt `max(element, D3D12_RAW_UAV_SRV_BYTE_ALIGNMENT)` für Raw-Views und sonst die Elementgröße.
+- `view_raw(view)` erkennt zusätzlich Constant-Buffer-Views als raw, weil `make` diese hostseitig als Raw-Views erzeugt.
+- `buffer_srv`, `buffer_uav` und `view_copy` müssen dieselbe Ausrichtungsentscheidung verwenden. Nur so wird exakt die Copy aktualisiert/zurückgeschrieben, auf die der Descriptor zeigt.
+- Der Referenz-Patch umfasst in `host.rs` nur 77 Zeilen netto, setzt aber ausdrücklich `shadow::for_view` voraus. Genau diese API bzw. das dazugehörige Exact-Copy-Modell fehlt in unserem Ausgangsbranch. Der kleine Host-Patch ist deshalb **nicht** direkt portierbar.
+
+### Verifizierungsstand der Referenz
+
+Die Referenzseite dokumentiert unter anderem:
+- Windows-CPU-/WARP-Tests für die Alignment-Auswahl,
+- einen unabhängigen Linux/Wine/NVIDIA-Test mit RTX 4060 Laptop und acht GPU-Dispatch-/Readback-Fällen für Raw-SRV/UAV-Offsets 4/8/12 plus 16-Byte-Kontrolle,
+- ausdrücklich keine Stock-vkd3d- oder Native-Windows-NVIDIA-Zertifizierung dieses letzten GPU-Laufs.
+
+Diese Ergebnisse sind Referenznachweise, keine Tests unseres Forks und keine Tests auf deinem Rechner.
+
+### Zugriffshindernis und Konsequenz
+
+Der GitHub-API-Zugriff auf `Marvisak/VIctory` und den bekannten `fxceless/victory-fork`-Mirror antwortet derzeit mit HTTP 451 (Repository access blocked / DMCA). Die Gitea-Mirrorseite liefert die PR-Beschreibung und den Host-Datei-Diff, aber nicht die fehlende Implementierung von `shadow::for_view` samt Lebensdauer-/Writeback-Infrastruktur.
+
+Daher wird kein unvollständiger Fix eingespielt und kein CI-Lauf nur für einen Dokumentations- oder Scheinpatch gestartet. Der nächste belastbare Schritt ist, eine zugängliche Quelle für die Exact-Copy-Infrastruktur bzw. den vollständigen Quellstand zu beschaffen und deren Semantik gegen unsere `Shadow`-/`HostList`-Implementierung abzugleichen.
+
+**Aktueller Branch-Stand:** Dokumentation erweitert; Produktionscode unverändert; **kein Test gestartet**.
