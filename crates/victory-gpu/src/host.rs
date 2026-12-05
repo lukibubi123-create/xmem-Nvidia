@@ -93,7 +93,7 @@ fn retired() -> std::sync::MutexGuard<'static, std::collections::VecDeque<(u64, 
 static STARTED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 static FINISHED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
-/** Opt-in trace of the host queue/fence hand-off (VICTORY_FENCE_TRACE=1). */
+/// Opt-in trace of the host queue/fence hand-off (VICTORY_FENCE_TRACE=1).
 fn fence_trace() -> bool {
     static TRACE: OnceLock<bool> = OnceLock::new();
     *TRACE.get_or_init(|| std::env::var_os("VICTORY_FENCE_TRACE").is_some_and(|v| v == "1"))
@@ -3145,7 +3145,7 @@ fn relay_worker() {
                 let fence_completed_before = unsafe { host.fence.GetCompletedValue() };
                 if fence_trace() {
                     tracing::info!(
-                        target,
+                        fence_target = target,
                         completed = fence_completed_before,
                         pending_flights = line().line.iter().filter(|l| matches!(l, Late::Run(_))).count(),
                         "fence trace: relay wait begin"
@@ -3167,7 +3167,7 @@ fn relay_worker() {
                 };
                 if fence_trace() {
                     tracing::info!(
-                        target,
+                        fence_target = target,
                         completed = unsafe { host.fence.GetCompletedValue() },
                         wait_ms = waiting.elapsed().as_secs_f64() * 1000.0,
                         failed = failed.is_some(),
@@ -3777,6 +3777,17 @@ impl Host {
     /// writes and the fence signals behind it.
     fn relay_land(&self, items: Vec<Late>) {
         let landing = crate::clock::Instant::now();
+        let trace_fence = fence_trace();
+        let flight_count = items.iter().filter(|l| matches!(l, Late::Run(_))).count();
+        let signal_count = items.iter().filter(|l| matches!(l, Late::Signal(..))).count();
+        if trace_fence {
+            tracing::info!(
+                flights = flight_count,
+                signals = signal_count,
+                items = items.len(),
+                "fence trace: relay landing begin"
+            );
+        }
         let mut stage = crate::timeline::span("landing: the flights");
         {
             let flights: Vec<&Flight> = items
@@ -3883,6 +3894,15 @@ impl Host {
         }
         LINE_MOVED.notify_all();
         LINE_LANDED.notify_all();
+        if trace_fence {
+            tracing::info!(
+                flights = flight_count,
+                signals = signal_count,
+                last_submission = last,
+                landing_ms = landing.elapsed().as_secs_f64() * 1000.0,
+                "fence trace: relay landing end"
+            );
+        }
     }
 
     /// Runs closed lists and waits for them, and with [`Flight`] for
