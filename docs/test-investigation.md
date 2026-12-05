@@ -379,3 +379,34 @@ Das ist eine **Test-Synchronisationslücke/Race**, kein bisher belegter Fehler b
 - Danach weiterhin den tatsächlichen Readback-Inhalt prüfen; die Arc-Assertion allein beweist keine korrekten Upload-Bytes.
 
 Noch keine Produktionscodeänderung abgeleitet.
+
+
+## Watch-Test: Windows Write-Watch-Abfrage liefert `None` (2026-12-05)
+
+Betroffen:
+- `watch::tests::the_rest_of_the_one_asking_has_a_number_of_its_own` (`watch.rs:3591`)
+
+### Fehlerpunkt
+
+Der Test scheitert nicht an der abschließenden Reihenfolge der Asking-Nummern, sondern bereits bei:
+
+`writes(p, p + 4 * PAGE, false).expect("watched")`
+
+`writes()` liefert also `None`, obwohl der Testspeicher mit `VirtualAlloc(MEM_RESERVE | MEM_COMMIT | MEM_WRITE_WATCH, PAGE_READWRITE)` angelegt wurde.
+
+### Tatsächlicher Pfad
+
+- Der Test übergibt genau eine Range an `ask_ahead()`. Diese Funktion kehrt bei weniger als zwei Ranges sofort zurück; sie fragt den Kernel in diesem Fall also noch nicht ab.
+- `writes(..., false)` geht danach in `kernel_written()`.
+- `kernel_written()` liefert `None`, wenn `um::blind()` den Bereich als bereits gezeigten Speicher markiert oder wenn der Windows-Aufruf `GetWriteWatch(WRITE_WATCH_FLAG_RESET, ...)` fehlschlägt.
+- Die Testallokation ist eine frische gewöhnliche `MEM_WRITE_WATCH`-Reservation und sollte nicht als vom UM-Layer gezeigter Bereich markiert sein. Der naheliegende verbleibende Grund ist daher ein fehlgeschlagener `GetWriteWatch`-Aufruf.
+
+### Status
+
+**Noch nicht abschließend erklärt.** Der CI-Log enthält nur das fehlgeschlagene `Option::expect`, aber weder `GetLastError()` noch den konkreten Rückgabecode von `GetWriteWatch`. Ohne diesen Fehlercode wäre jede Aussage über einen Windows-Runner-Bug, API-Missbrauch oder eine Interaktion mit dem UM-Layer Spekulation.
+
+### Nächster Diagnose-Schritt
+
+Einen gezielten Test-/Diagnosepfad ergänzen, der unmittelbar nach fehlgeschlagenem `GetWriteWatch` den Win32-Fehlercode, Startadresse, Länge, angeforderte Seitenanzahl und die zurückgegebene Granularität protokolliert. Zusätzlich die API auf einer frischen minimalen `MEM_WRITE_WATCH`-Allokation isoliert testen. Erst damit lässt sich entscheiden, ob die Runtime-Abfrage falsch ist oder die CI-Umgebung den Testvertrag nicht erfüllt.
+
+Das ist CPU-/Windows-VM-Speicherverhalten und kein GPU- oder NVIDIA-Shader-Test.
