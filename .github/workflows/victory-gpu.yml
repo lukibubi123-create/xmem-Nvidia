@@ -1,0 +1,72 @@
+name: victory-gpu unit tests
+
+on:
+  push:
+    branches:
+      - main
+      - feature/8gb-vram-budget-governor
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  victory-gpu:
+    name: cargo test -p victory-gpu (serial)
+    runs-on: windows-latest
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v5
+
+      # rust-toolchain.toml is the source of truth. Do not override it with stable.
+      - name: Show project Rust toolchain
+        run: rustup show active-toolchain
+
+      - name: Cache Cargo dependencies and build output
+        uses: Swatinem/rust-cache@v2
+
+      - name: Isolate descriptor tests that failed in the full run
+        env:
+          RUST_BACKTRACE: full
+        shell: pwsh
+        run: |
+          $tests = @(
+            "descriptor::host::tests::a_structured_view_made_raw_passes_the_host_check",
+            "descriptor::host::tests::raw_twins_show_the_views_bytes",
+            "descriptor::host::tests::slots_held_for_lack_of_room_come_back_when_there_is_room",
+            "descriptor::host::tests::views_off_their_elements_are_told",
+            "descriptor::tests::views_at_new_addresses_add_no_entries",
+            "descriptor::tests::views_die_with_their_resource"
+          )
+          foreach ($test in $tests) {
+            Write-Host "===== Isolated test: $test ====="
+            cargo test -p victory-gpu --lib $test -- --exact --nocapture
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
+
+      - name: Run complete victory-gpu unit tests serially
+        env:
+          RUST_BACKTRACE: full
+        run: cargo test -p victory-gpu --lib -- --test-threads=1 --nocapture
+
+  main-baseline:
+    name: cargo test -p victory-gpu on main (serial baseline)
+    runs-on: windows-latest
+    steps:
+      - name: Check out main
+        uses: actions/checkout@v5
+        with:
+          ref: main
+
+      # The checked-out main branch's rust-toolchain.toml is authoritative here too.
+      - name: Show main Rust toolchain
+        run: rustup show active-toolchain
+
+      - name: Cache Cargo dependencies and build output
+        uses: Swatinem/rust-cache@v2
+
+      - name: Run victory-gpu unit tests serially on main
+        env:
+          RUST_BACKTRACE: full
+        run: cargo test -p victory-gpu --lib -- --test-threads=1 --nocapture

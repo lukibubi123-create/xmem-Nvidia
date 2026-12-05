@@ -222,7 +222,8 @@ struct Um {
     map2: Map2,
     unmap2: Unmap2,
     ram: u32,
-    vram: Option<(u32, u64)>,
+    vendor: u32,
+    vram: Option<(u32, u64, u64)>,
     anchor: u64,
     state: Mutex<State>,
 }
@@ -233,8 +234,47 @@ unsafe impl Sync for Um {}
 static STATS: [AtomicU64; 8] = [const { AtomicU64::new(0) }; 8];
 static LIVE_VRAM: AtomicU64 = AtomicU64::new(0);
 
+/// Reserve local VRAM before asking Vulkan for the allocation. A separate
+/// load/check followed by fetch_add lets concurrent callers pass the same
+/// limit, so the reservation itself must be a compare-exchange loop.
+fn reserve_vram(counter: &AtomicU64, bytes: u64, limit: u64) -> bool {
+    let mut current = counter.load(Ordering::Acquire);
+    loop {
+        let Some(next) = current.checked_add(bytes) else {
+            return false;
+        };
+        if next > limit {
+            return false;
+        }
+        match counter.compare_exchange_weak(
+            current,
+            next,
+            Ordering::AcqRel,
+            Ordering::Acquire,
+        ) {
+            Ok(_) => return true,
+            Err(actual) => current = actual,
+        }
+    }
+}
+
+/// Release a reservation exactly once when its backing allocation goes away.
+fn release_vram(counter: &AtomicU64, bytes: u64) {
+    let previous = counter.fetch_sub(bytes, Ordering::AcqRel);
+    debug_assert!(previous >= bytes, "VRAM reservation underflow");
+}
+
 const CARD_KEPT_FOR_HOST: u64 = 12 << 30;
 const CARD_FOR_TITLE_AT_LEAST: u64 = 1 << 30;
+const NVIDIA_RENDERER_BUDGET_PERCENT: u64 = 65;
+
+/// An explicit reserve override is also used instead of the adaptive
+/// percentage below.
+fn card_keep_override_mb() -> Option<u64> {
+    std::env::var("VICTORY_UM_CARD_KEEP_MB")
+        .ok()
+        .and_then(|v| v.trim().parse::<u64>().ok())
+}
 
 /// The card's memory left to the host's own resources (render targets,
 /// textures): `VICTORY_UM_CARD_KEEP_MB`, or 12 GiB on AMD (sized for 16 GB
@@ -252,10 +292,23 @@ fn card_kept_for_host_with(vendor: u32, reached: u64, override_mb: Option<u64>) 
 }
 
 fn card_kept_for_host(vendor: u32, reached: u64) -> u64 {
-    let override_mb = std::env::var("VICTORY_UM_CARD_KEEP_MB")
-        .ok()
-        .and_then(|v| v.trim().parse::<u64>().ok());
-    card_kept_for_host_with(vendor, reached, override_mb)
+    card_kept_for_host_with(vendor, reached, card_keep_override_mb())
+}
+
+/// Raise NVIDIA's total renderer reserve with the live budget, unless the
+/// user explicitly chose a reserve. 65% is a provisional 8/12 GB profile:
+/// it leaves roughly 35% of the process budget for combined title pools.
+fn renderer_keep_for_budget(
+    base_keep: u64,
+    budget: u64,
+    override_mb: Option<u64>,
+) -> u64 {
+    if override_mb.is_some() {
+        return base_keep;
+    }
+    let adaptive = (u128::from(budget) * u128::from(NVIDIA_RENDERER_BUDGET_PERCENT) / 100)
+        as u64;
+    base_keep.max(adaptive)
 }
 
 const AMD: u32 = 0x1002;
@@ -503,7 +556,7 @@ fn symbol<T: Copy>(library: *mut c_void, name: &std::ffi::CStr) -> Option<T> {
     Some(unsafe { std::mem::transmute_copy(&at) })
 }
 
-fn card_memory(memory: &MemoryProperties, vendor: u32) -> Option<(u32, u64)> {
+fn card_memory(memory: &MemoryProperties, vendor: u32) -> Option<(u32, u64, u64)> {
     let kinds = &memory.kinds[..memory.types as usize];
     let kind = kinds
         .iter()
@@ -516,12 +569,32 @@ fn card_memory(memory: &MemoryProperties, vendor: u32) -> Option<(u32, u64)> {
         );
         return None;
     }
-    Some((
-        kind as u32,
-        reached
-            .saturating_sub(card_kept_for_host(vendor, reached))
-            .max(CARD_FOR_TITLE_AT_LEAST),
-    ))
+    let room = reached
+        .saturating_sub(card_kept_for_host(vendor, reached))
+        .max(CARD_FOR_TITLE_AT_LEAST);
+    let host_keep = reached.saturating_sub(room);
+    Some((kind as u32, room, host_keep))
+}
+
+/// The total title-pool ceiling derived from a live process budget.
+///
+/// DXGI's CurrentUsage already includes this process's existing allocations,
+/// including the title pools tracked by LIVE_VRAM. Add those pool bytes back
+/// only when converting remaining process headroom into a total pool ceiling;
+/// never add them to CurrentUsage itself.
+fn live_card_room(
+    policy_room: u64,
+    live_title: u64,
+    budget: u64,
+    used: u64,
+    renderer_keep: u64,
+) -> u64 {
+    // CurrentUsage includes the title pools. Remove their known share to
+    // estimate what the renderer already holds, then preserve the larger of
+    // its current use and its configured total reserve.
+    let renderer_used = used.saturating_sub(live_title);
+    let renderer_floor = renderer_used.max(renderer_keep);
+    policy_room.min(budget.saturating_sub(renderer_floor))
 }
 
 fn load() -> Option<Um> {
@@ -629,6 +702,7 @@ fn load() -> Option<Um> {
         map2,
         unmap2,
         ram,
+        vendor,
         vram,
         anchor: 0,
         state: Mutex::new(State {
@@ -681,8 +755,8 @@ fn load() -> Option<Um> {
     }
     tracing::info!(
         ram,
-        vram = ?vram.map(|(kind, _)| kind),
-        card_mb_for_title = vram.map_or(0, |(_, room)| room >> 20),
+        vram = ?vram.map(|(kind, _, _)| kind),
+        card_mb_for_title = vram.map_or(0, |(_, room, _)| room >> 20),
         "unified memory: title graphics memory is the card driver's own, shown to the title where it asks"
     );
     Some(um)
@@ -707,8 +781,33 @@ impl Um {
     }
 
     fn card_memory(&self, bytes: u64) -> Option<(u64, usize)> {
-        let (kind, room) = self.vram?;
-        if LIVE_VRAM.load(Ordering::Relaxed).saturating_add(bytes) > room {
+        let (kind, policy_room, renderer_keep) = self.vram?;
+        // NVIDIA's DXGI query is backed by the same Vulkan heap budget used
+        // by DXVK. CurrentUsage is process-wide and already includes our live
+        // title pools, so subtract those to estimate the renderer's current
+        // use and preserve its total reserve (not an additional reserve).
+        // Keep the existing static title ceiling as a second bound.
+        let room = if self.vendor == NVIDIA {
+            crate::host::host()
+                .and_then(|host| host.video_memory())
+                .filter(|[budget, ..]| *budget > 0)
+                .map_or(policy_room, |[budget, used, ..]| {
+                    live_card_room(
+                        policy_room,
+                        LIVE_VRAM.load(Ordering::Acquire),
+                        budget,
+                        used,
+                        renderer_keep_for_budget(
+                            renderer_keep,
+                            budget,
+                            card_keep_override_mb(),
+                        ),
+                    )
+                })
+        } else {
+            policy_room
+        };
+        if !reserve_vram(&LIVE_VRAM, bytes, room) {
             static LEFT: AtomicU64 = AtomicU64::new(0);
             let times = LEFT.fetch_add(1, Ordering::Relaxed) + 1;
             if times.is_power_of_two() {
@@ -721,9 +820,13 @@ impl Um {
             }
             return None;
         }
-        let got = self.memory_of(bytes, kind)?;
-        LIVE_VRAM.fetch_add(bytes, Ordering::Relaxed);
-        Some(got)
+        match self.memory_of(bytes, kind) {
+            Some(got) => Some(got),
+            None => {
+                release_vram(&LIVE_VRAM, bytes);
+                None
+            }
+        }
     }
 
     fn memory_of(&self, bytes: u64, memory_type: u32) -> Option<(u64, usize)> {
@@ -921,7 +1024,7 @@ pub fn pool_gone(id: u32) {
         state.pools[id as usize] = None;
         drop(state);
         if was_vram {
-            LIVE_VRAM.fetch_sub(bytes, Ordering::Relaxed);
+            release_vram(&LIVE_VRAM, bytes);
         }
         let _closed = lazy::pool_closing(id as usize);
         unsafe { (um.free)(um.device, memory, std::ptr::null()) };
@@ -1034,7 +1137,7 @@ fn forget(um: &Um, state: &mut State, at: usize, len: usize) {
         if pool.dead && pool.views == 0 {
             let memory = pool.memory;
             if pool.vram {
-                LIVE_VRAM.fetch_sub(pool.bytes, Ordering::Relaxed);
+                release_vram(&LIVE_VRAM, pool.bytes);
             }
             state.pools[id as usize] = None;
             let _closed = lazy::pool_closing(id as usize);
@@ -1524,5 +1627,93 @@ mod tests {
         assert_eq!(card_kept_for_host_with(NVIDIA, 12 << 30, None), 6 << 30);
         assert_eq!(card_kept_for_host_with(NVIDIA, 8 << 30, Some(3072)), 3 << 30);
         assert_eq!(card_kept_for_host_with(AMD, 16 << 30, None), 12 << 30);
+    }
+
+    #[test]
+    fn live_budget_limits_additional_title_vram_without_double_counting() {
+        let gib = 1u64 << 30;
+        // CurrentUsage includes the 2 GiB already held by title pools.
+        // The renderer currently holds 2 GiB; its 4 GiB total reserve leaves
+        // room for one more GiB of title pools under the 7 GiB process budget.
+        assert_eq!(
+            live_card_room(4 * gib, 2 * gib, 7 * gib, 4 * gib, 4 * gib),
+            3 * gib
+        );
+        // Once renderer use exceeds its reserve, preserve current use instead.
+        assert_eq!(
+            live_card_room(4 * gib, 2 * gib, 7 * gib, 7 * gib, 4 * gib),
+            2 * gib
+        );
+        // A shrinking budget stops new admissions without invalidating live pools.
+        assert_eq!(
+            live_card_room(4 * gib, 3 * gib, 6 * gib, 7 * gib, 4 * gib),
+            2 * gib
+        );
+        // Missing headroom is clamped rather than underflowing.
+        assert_eq!(
+            live_card_room(4 * gib, 0, 6 * gib, 7 * gib, 4 * gib),
+            0
+        );
+    }
+
+    #[test]
+    fn nvidia_renderer_reserve_scales_with_the_live_budget() {
+        let gib = 1u64 << 30;
+        assert_eq!(
+            renderer_keep_for_budget(4 * gib, 7 * gib, None),
+            7 * gib * NVIDIA_RENDERER_BUDGET_PERCENT / 100
+        );
+        assert_eq!(
+            renderer_keep_for_budget(6 * gib, 10 * gib, None),
+            13 * gib / 2
+        );
+        // An explicit MB override remains authoritative.
+        assert_eq!(
+            renderer_keep_for_budget(4 * gib, 7 * gib, Some(4096)),
+            4 * gib
+        );
+        // The adaptive reserve never reduces the existing 50% baseline.
+        assert_eq!(
+            renderer_keep_for_budget(5 * gib, 7 * gib, None),
+            5 * gib
+        );
+    }
+
+    #[test]
+    fn vram_reservations_obey_the_limit_and_release_exactly() {
+        let used = AtomicU64::new(0);
+        assert!(reserve_vram(&used, 6, 10));
+        assert_eq!(used.load(Ordering::Acquire), 6);
+        assert!(!reserve_vram(&used, 5, 10));
+        assert_eq!(used.load(Ordering::Acquire), 6);
+        release_vram(&used, 2);
+        assert_eq!(used.load(Ordering::Acquire), 4);
+        assert!(reserve_vram(&used, 6, 10));
+        assert_eq!(used.load(Ordering::Acquire), 10);
+        assert!(!reserve_vram(&used, 1, 10));
+        release_vram(&used, 10);
+        assert_eq!(used.load(Ordering::Acquire), 0);
+    }
+
+    #[test]
+    fn concurrent_vram_reservations_cannot_exceed_the_limit() {
+        use std::sync::Arc;
+        use std::sync::atomic::AtomicUsize;
+
+        let used = Arc::new(AtomicU64::new(0));
+        let accepted = Arc::new(AtomicUsize::new(0));
+        std::thread::scope(|scope| {
+            for _ in 0..16 {
+                let used = Arc::clone(&used);
+                let accepted = Arc::clone(&accepted);
+                scope.spawn(move || {
+                    if reserve_vram(&used, 1, 4) {
+                        accepted.fetch_add(1, Ordering::Relaxed);
+                    }
+                });
+            }
+        });
+        assert_eq!(accepted.load(Ordering::Relaxed), 4);
+        assert_eq!(used.load(Ordering::Acquire), 4);
     }
 }

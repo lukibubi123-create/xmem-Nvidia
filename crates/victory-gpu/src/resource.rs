@@ -4471,6 +4471,10 @@ mod tests {
         slot::<Copy>(list, 0x80)(list, &to, 0, 0, 0, &from, null.cast());
         slot::<extern "system" fn(This) -> HRESULT>(list, 0x48)(list);
         slot::<extern "system" fn(This, u32, *const This)>(queue, 0x50)(queue, 1, &list);
+        // Submission is prepared on the sender thread; wait until it has
+        // detached the list and retained the host texture before inspecting
+        // its Arc count below.
+        crate::queue::before_sync();
 
         // Read the host texture back into a readback buffer.
         let readback_heap = D3D12_HEAP_PROPERTIES {

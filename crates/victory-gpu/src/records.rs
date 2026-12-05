@@ -225,8 +225,9 @@ impl Table {
     }
 }
 
+static TABLE: OnceLock<Option<Table>> = OnceLock::new();
+
 fn table() -> Option<&'static Table> {
-    static TABLE: OnceLock<Option<Table>> = OnceLock::new();
     TABLE
         .get_or_init(|| {
             Table::new(
@@ -236,6 +237,12 @@ fn table() -> Option<&'static Table> {
             )
         })
         .as_ref()
+}
+
+// Descriptor creation/release can precede canonical record-system setup.
+// Such events must not allocate the GPU-backed table as a side effect.
+fn table_if_initialized() -> Option<&'static Table> {
+    TABLE.get().and_then(Option::as_ref)
 }
 
 struct Places {
@@ -340,7 +347,7 @@ impl Places {
 }
 
 fn row(at: usize, view: Option<&View>) {
-    let Some(t) = table() else {
+    let Some(t) = table_if_initialized() else {
         return;
     };
     if at >= ROWS {
@@ -823,7 +830,16 @@ fn told_at(c: &Canon, cell: &AtomicU32, handle: u64) {
 }
 
 pub(crate) fn forgotten(i: u32, generation: u32) {
-    let c = canon();
+    // Resource release can happen before the title ever needs the canonical
+    // record heap. Do not initialize the GPU-backed record system just to
+    // invalidate a record that was never mirrored.
+    let at = READY.load(Acquire);
+    if at == 0 {
+        return;
+    }
+    // SAFETY: READY is published only after the process-lifetime Canon has
+    // finished initialization in canon().
+    let c = unsafe { &*(at as *const Canon) };
     let key = key_of(i, generation);
     let slot = c.shards[shard_of(key)]
         .lock()
