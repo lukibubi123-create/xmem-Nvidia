@@ -12,5 +12,15 @@ if [ -z "${PROTON_DIR:-}" ] && [ "${VICTORY_WINE_VIEW_TREE:-1}" != 0 ] && [ -x "
   fi
 fi
 export WINESERVER="$wineserver_cmd"
-trap 'timeout -k 1s 4s "$wineserver_cmd" -k >/dev/null 2>&1 || true' EXIT
+cleanup_wine() {
+  local status=$?
+  trap - EXIT HUP INT TERM
+  timeout -k 1s 4s "$wineserver_cmd" -k >/dev/null 2>&1 || true
+  return "$status"
+}
+trap cleanup_wine EXIT
+# Route terminal/session shutdown through EXIT so the wineserver is stopped too.
+trap 'exit 129' HUP
+trap 'exit 130' INT
+trap 'exit 143' TERM
 "$wine_cmd" "$@"
