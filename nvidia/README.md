@@ -223,6 +223,16 @@ scale's pipelines alone):
 | 0.58 | 1484x835 | 17.5, 17.4 | 16.0, 15.3 | 8.60 GB |
 | 0.5 | 1280x720 | 17.2, 18.6 | 15.3, 15.5 | 8.35 GB |
 
+On 2026-12-04, ray tracing off (now the default), the same way on the two
+replays of the frame-rate table (README), a fill run and a measured one at
+0.5 each: the open world 19.6-20.3 frames a second over 12-60 s against
+16.3-17.0 at 2/3, the prison 25.0-25.4 over 85-125 s against 20.1-21.4. The
+card is still 98-99 % busy at 0.5: the passes that do not scale with the
+pixels (the commands and the ~670 barriers that each wait for the card to
+drain) hold the rest of the frame. No pipelines were made that the default
+scale does not make: the prepared pipelines came from their blobs as at 2/3
+(5,120, 34 ms each).
+
 The picture is softer at 0.5 and otherwise right (no black frames, no
 garbage). Before the embedded samplers' places (above) the same scale ran
 at 13-14 frames a second with the picture black for minutes, ~1,900 compute
@@ -374,9 +384,36 @@ cost.
 
 Off by default until an hour-long run.
 
-`run.sh` turns the title's ray tracing structure builder on; its structures
-are built in title memory (`VICTORY_BVH_IN_PLACE=1`), and the memory panel's
-"RT" is render targets.
+`run.sh` leaves the title's ray tracing off since 2026-12-04
+(`VICTORY_BVH_BUILDER=1` turns it on); with it on, its structures are built
+in title memory (`VICTORY_BVH_IN_PLACE=1`). The memory panel's "RT" is render
+targets.
+
+### Ray tracing off by default (2026-12-04)
+
+The title's rays cost ~10 ms a frame on the RTX 4070. Without them a light
+estimate (`crates/victory-gpu/src/ambient.rs`, `VICTORY_AMBIENT`, 0.8 by
+default) stands in for the ray-traced light after each of the title's
+lighting programs. With the frame line the log says, per role, how often it
+ran ("light stand-in per frame"); in the open-world and prison replays it ran
+every frame for all seven roles. The structure builder's dispatches are left
+out on purpose ("without rays, per frame": ~170-285 a frame in the open
+world, ~400 in the prison); no pipeline is made in play for it.
+
+Replays (see the frame rate table in README.md): open world 21.6-23.5 fps
+without rays against 15.2-17.8 with them, prison 20.1-21.4 against 15.6-17.1.
+Outdoors the picture is not darker without rays (the darkest 30 % of the
+image a little lighter), faces and clothes look right. Known: an orange-brown
+haze in some dark rooms (the prison's common room). The air's cap
+(`VICTORY_AMBIENT_AIR` 1, 0.5, 0.02) barely changes it, so it is not the
+capped air volume; not solved yet.
+
+- `VICTORY_AMBIENT_B=<share>[,<most>[,<air>]]` with `VICTORY_AB=<s>,VICTORY_AMBIENT_B`:
+  the estimate's other side in an A/B, to compare both in one scene.
+- `VICTORY_SKIP_RT_SKINNING=1` (off): leaves out the six skinning programs
+  that only feed the structure builder (dfmbrollins/victory-linux-nvidia
+  852cc87), never with `VICTORY_BVH_BUILDER=1`; ~130-170 dispatches a frame,
+  its frame rate gain not measured yet.
 
 ### Where the card waits on the street (2026-12-02): not on memory
 
@@ -405,6 +442,36 @@ looks like what dfmbrollins/victory-linux-nvidia (Kowalski) measured with
 Nsight on the same layer: the card's shader throughput mostly unused,
 ~13,600 small commands and ~1,500 barriers a frame, and 64-lane waves
 emulated on 32-lane ones; plus ray tracing's ~13 ms.
+
+### What holds the frame with ray tracing off, and what was tried (2026-12-04/05)
+
+Replays of the frame-rate table (README), RTX 4070, ray tracing off: the
+card is 98-99 % busy at 110-132 W of its 200 W, and the processor waits
+19-23 ms of a ~47 ms frame for it, so the frame is the card's. No thread of
+ours is near a whole core but one of the title's in the prison. Timed at the
+title's barriers (`VICTORY_PASS_STAMPS=1`, diagnostics build), the work
+between barriers takes 36-41 ms of a 44-53 ms frame in 520-610 passes, none
+of them over 5 ms; the title asks ~670 waits a frame for its shader work,
+and on NVIDIA each drains the card. Between submissions the card idles ~1 ms
+a frame (`VICTORY_CARD_SPANS=1`).
+
+Tried on NVIDIA, none of them a gain:
+
+- the title's barriers waiting only for the stages that worked since the
+  last wait, and a write after reads without the caches (from
+  cadyx/VIctory-xmem-cadyx): of ~640 waits a frame ~60 left out and ~410 for
+  fewer stages, 51.2 ms a frame without, 51.3 with (one replay, A/B phases);
+  a barrier drains the card whatever it names, and those left out had
+  nothing to drain;
+- wide loads (`VICTORY_SHADER_OPT=127`, a warm of its own): the same frame
+  rate on both replays (prison 20.5-21.5 against 20.1-21.6, open world
+  12-60 s 17.3-18.5 against 16.3-17.6); its pipelines took ~12 runs to
+  settle in NVIDIA's cache, the default's take ~2;
+- a thread that reads the card's memory all the time (from
+  dfmbrollins/victory-linux-nvidia, where it helped): 49.7 ms a frame
+  without, 51.3 with, and one processor core busy.
+
+What did give frames is the render scale (README: 0.5 gives 17-24 %).
 
 ## Stalls while the title streams
 
@@ -474,7 +541,9 @@ They go after the mode (`./run.sh play VICTORY_UM_LOG=2`) or in `run.conf`:
 | `VICTORY_LEAVE_OUT=<hash>,...` | Programs left out of every frame, by their shaders' 16-digit hashes (default: none; the two decal-heap defragmenters `02384a60fda6f2d0,22338086ea4c5364` were left out on NVIDIA until they ran as two console lanes a thread). Listing the three ray-traced reflection programs `381ef16494cc782d,8e5d070d8d4793ea,6d7fe7745ab9c6d8` kept the driver's own card memory at 1.2 GB instead of 2.2 GB in most open-world runs (one more grey-face fix while #35 is open), but not always: other heavy ray-tracing programs can still take the extra gigabyte |
 | `VICTORY_PAIR_MEET=0` | Programs whose two host waves can only meet inside branches keep waves of 64, which NVIDIA refuses (default: they meet in pairs) |
 | `VICTORY_PIPELINE_WORKERS=10` | Threads making pipelines (default: two thirds of the processors) |
-| `VICTORY_BVH_BUILDER=0` | Ray tracing structures not built (`run.sh` builds them) |
+| `VICTORY_BVH_BUILDER=1` | Ray tracing on: the title's structures built and its rays traced (off by default since 2026-12-04; a light estimate stands in) |
+| `VICTORY_AMBIENT_B=<share>[,<most>[,<air>]]` | With `VICTORY_AB=<s>,VICTORY_AMBIENT_B`: the light estimate's other side in an A/B in one run |
+| `VICTORY_SKIP_RT_SKINNING=1` | With ray tracing off: the skinning that only feeds the structure builder left out (off; not yet measured) |
 | `VICTORY_TEXTURE_POOL_MB=1536` | The most the texture pool holds (default on NVIDIA: one eighth of reported local VRAM, capped at 1,536 MB; no limit elsewhere; `0`: no limit) |
 | `VICTORY_UM_SAMPLER_PLACES=<file>` | The embedded samplers listed there get the same places in NVIDIA's sampler range every run (set by `run.sh` on NVIDIA to `local/sampler-places.txt`; empty: not) |
 | `VICTORY_NV_GOLDEN=1` | Put `local/nvidia-shaders-golden` back over NVIDIA's play cache before each release play run (off by default) |

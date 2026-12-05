@@ -640,14 +640,62 @@ fn left_out_hashes() -> &'static [String] {
     })
 }
 
-/// Whether `this` is a program left out of every frame ([`left_out_hashes`]).
+/// The title's compute programs that only skin vertices for the ray-tracing
+/// structure builder, by their hashes, of those that run in the city: six
+/// variants (characters near and far, rigid, secondary motion), with velocity. From dfmbrollins/victory-linux-nvidia
+/// 852cc87 (Kowalski): in frames recorded there nothing else binds a range of
+/// the 36 MB they write, and with the builder off nothing reads it; at most
+/// 1.65 ms of the card's time a frame. Hair passes of the same family are not
+/// in the list. All six are bound in our open-world tape too.
+#[cfg(windows)]
+const FEEDS_BUILDER: [&str; 6] = [
+    "3cf39f4495b908d0",
+    "e06a21f3cea46973",
+    "8f9eb68d0c6dd5cf",
+    "4518151afe8c6c09",
+    "82a2ad6d07417d36",
+    "904e7a51e3fab26c",
+];
+
+/// Whether the skinning for the structure builder is left out
+/// (`VICTORY_SKIP_RT_SKINNING=1`, off; an A/B switch too). Never with ray
+/// tracing asked for (`VICTORY_BVH_BUILDER=1`): the builder reads what they write.
+#[cfg(windows)]
+fn skip_rt_skinning() -> bool {
+    static ASKED: OnceLock<bool> = OnceLock::new();
+    let asked = *ASKED.get_or_init(|| {
+        let rays = std::env::var_os("VICTORY_BVH_BUILDER").is_some_and(|v| v == "1");
+        let on = !rays && std::env::var_os("VICTORY_SKIP_RT_SKINNING").is_some_and(|v| v == "1");
+        let ab = !rays && crate::ab::bit("VICTORY_SKIP_RT_SKINNING").is_some();
+        if on || ab {
+            tracing::info!(on, ab, "skinning for the ray-tracing structures left out (VICTORY_SKIP_RT_SKINNING)");
+        }
+        on || ab
+    });
+    asked && crate::ab::pick("VICTORY_SKIP_RT_SKINNING").unwrap_or(true)
+}
+
+/// Whether `this` is a program left out of every frame ([`left_out_hashes`],
+/// [`skip_rt_skinning`]).
 #[cfg(windows)]
 pub(crate) fn is_left_out(this: This) -> bool {
+    if this.is_null() {
+        return false;
+    }
     let hashes = left_out_hashes();
-    !hashes.is_empty()
-        && !this.is_null()
-        && pipeline(this).shaders.iter().any(|shader| hashes.contains(&shader.hash))
+    let shaders = &pipeline(this).shaders;
+    (!hashes.is_empty() && shaders.iter().any(|shader| hashes.contains(&shader.hash)))
+        || (skip_rt_skinning()
+            && shaders.iter().any(|shader| FEEDS_BUILDER.contains(&shader.hash.as_str()))
+            && {
+                SKINNING_LEFT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                true
+            })
 }
+
+/// Dispatches of the builder's skinning left out since the last frame line.
+#[cfg(windows)]
+pub(crate) static SKINNING_LEFT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 /// Shader hashes as printed in the pipeline diagnostics.
 #[cfg(windows)]
