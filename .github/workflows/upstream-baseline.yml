@@ -1,0 +1,28 @@
+name: upstream baseline (unmodified source)
+
+on:
+  push:
+    branches:
+      - diagnostic/upstream-baseline
+
+permissions:
+  contents: read
+
+jobs:
+  victory-gpu:
+    name: cargo test -p victory-gpu (upstream baseline, serial)
+    runs-on: windows-latest
+    steps:
+      - name: Check out unmodified upstream source
+        uses: actions/checkout@v5
+
+      - name: Show project Rust toolchain
+        run: rustup show active-toolchain
+
+      - name: Cache Cargo dependencies and build output
+        uses: Swatinem/rust-cache@v2
+
+      - name: Run complete victory-gpu unit tests serially
+        env:
+          RUST_BACKTRACE: full
+        run: cargo test -p victory-gpu --lib -- --test-threads=1 --nocapture
