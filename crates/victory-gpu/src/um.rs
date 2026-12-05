@@ -1310,6 +1310,7 @@ pub(crate) struct Home {
 
 /// The view of title memory `at` lies in: its first address, its bytes,
 /// and whether its pool is on the card.
+#[cfg(windows)]
 pub(crate) fn view_at(at: usize) -> Option<(usize, usize, bool)> {
     let state = get()?.state();
     let (&base, &(len, pool)) = state.views.range(..=at).next_back()?;
