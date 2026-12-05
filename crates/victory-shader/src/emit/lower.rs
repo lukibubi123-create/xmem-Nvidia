@@ -10309,7 +10309,14 @@ impl<'a> Lower<'a> {
                     None => {
                         let off = self.s.m.i32(4 * k as u32);
                         let a = self.s.m.bin(b, Bin::Add, addr, off);
-                        self.cbuffer_dword(h, a)
+                        // Raw (stride-zero) views take this constant-buffer
+                        // path when the host has no raw twins. The component
+                        // address must not wrap: otherwise FFFFFFFC + 4
+                        // aliases byte zero and returns the first dword.
+                        let inside = self.s.m.cmp(b, pred::IUGE, a, addr);
+                        let at = self.begin_guarded((k > 0).then_some(inside));
+                        let x = self.cbuffer_dword(h, a);
+                        self.end_guarded(at, &[(x, self.s.m.i32(0))])[0]
                     }
                 };
                 both.push((x, r));
