@@ -102,6 +102,20 @@ PASS, WARN or FAIL with why; `play` prints its warnings in short.
   (rustup), glslang, meson's needs; `setup.sh` names what is missing with the
   command that installs it on Debian/Ubuntu/Mint, Fedora and Arch.
 
+## Optional Series X streaming heap
+
+`VICTORY_TILE_HEAP_MB` is unset by default, preserving the title's 6,236 MiB
+Series X streaming heap. For a smaller allocation, set it in `run.conf`:
+`VICTORY_TILE_HEAP_MB=4096` requests 4 GiB; `3977` is the Series S heap
+size. Accepted values are 1,024–6,236 MiB.
+
+This changes the size the title requests before it starts; it does not migrate
+an already allocated pool or turn RAM-backed pages into VRAM. A smaller heap
+can reduce pinned memory use, but the title may reload assets more often or
+show late/blurry textures. The patch is only applied when the expected
+instruction bytes are present in the supported game image; another build is
+left unchanged and reported in the log.
+
 ## Known problems
 
 - With ray tracing off (the default) some dark rooms fill with an
