@@ -1698,16 +1698,22 @@ mod tests {
         let null = std::ptr::null();
         let slots = [0u64; 2 * 4];
         let (a, b) = (slots.as_ptr() as u64, slots.as_ptr() as u64 + 32);
-        let resource = 0x7777_0000usize as This;
+        // Windows record descriptions inspect the resource's internal
+        // descriptor, so this must be a real Resource rather than a fake
+        // non-null pointer.
+        let resource = crate::resource::test_buffer(64);
+        let address = resource as usize;
         create_srv(null, resource, std::ptr::null(), a);
-        assert_eq!(view(a), Some(View::Shader(0x7777_0000, None)));
-        forget(0x7777_0000);
+        assert_eq!(view(a), Some(View::Shader(address, None)));
+        forget(address);
         assert_eq!(view(a), None, "stale after release");
         create_srv(null, resource, std::ptr::null(), b);
-        assert_eq!(view(b), Some(View::Shader(0x7777_0000, None)));
+        assert_eq!(view(b), Some(View::Shader(address, None)));
         // SAFETY: both slots are in `slots`.
         let (old, new) = unsafe { (*(a as *const [u32; 3]), *(b as *const [u32; 3])) };
         assert_ne!(old, new, "a new generation");
+        // SAFETY: the test buffer is a live object made by test_buffer.
+        crate::object::slot::<extern "system" fn(This) -> u32>(resource, 0x10)(resource);
     }
 
     /// The title places its shader-visible heap in its own memory
