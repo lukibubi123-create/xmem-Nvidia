@@ -85,10 +85,23 @@ Die Referenzseite dokumentiert unter anderem:
 
 Diese Ergebnisse sind Referenznachweise, keine Tests unseres Forks und keine Tests auf deinem Rechner.
 
-### Zugriffshindernis und Konsequenz
+### Zusätzliche zugängliche Referenz: `lobomfz/VIctory-xmem`
 
-Der GitHub-API-Zugriff auf `Marvisak/VIctory` und den bekannten `fxceless/victory-fork`-Mirror antwortet derzeit mit HTTP 451 (Repository access blocked / DMCA). Die Gitea-Mirrorseite liefert die PR-Beschreibung und den Host-Datei-Diff, aber nicht die fehlende Implementierung von `shadow::for_view` samt Lebensdauer-/Writeback-Infrastruktur.
+Der Parent-Fork ist über GitHub API lesbar (Default-Branch `main`). Das Repository ist für dieses GitHub-Konto allerdings read-only (`push: false`); Änderungen werden deshalb weiterhin ausschließlich im beschreibbaren Fork `lukibubi123-create/xmem-Nvidia` auf diesem Diagnose-Branch vorgenommen.
 
-Daher wird kein unvollständiger Fix eingespielt und kein CI-Lauf nur für einen Dokumentations- oder Scheinpatch gestartet. Der nächste belastbare Schritt ist, eine zugängliche Quelle für die Exact-Copy-Infrastruktur bzw. den vollständigen Quellstand zu beschaffen und deren Semantik gegen unsere `Shadow`-/`HostList`-Implementierung abzugleichen.
+Der Abgleich von `crates/victory-gpu/src/descriptor/host.rs`, `draw.rs`, `shadow.rs` und `host.rs` ergab:
 
-**Aktueller Branch-Stand:** Dokumentation erweitert; Produktionscode unverändert; **kein Test gestartet**.
+- Der Parent-Fork hat **keine** `shadow::for_view`, `view_copy` oder `copy_alignment`-Implementierung. Die Exact-Copy-Infrastruktur aus PR #3540 ist also auch dort nicht vorhanden.
+- `descriptor::host::RAW_ALIGN` steht weiterhin auf 4. `twin_window` rundet den Twin-View-Start nur auf eine 4-Byte-Grenze ab. Das ist keine Lösung für den 16-Byte-Start des eigentlichen D3D12-Raw-Descriptors.
+- `buffer_srv` und `buffer_uav` wählen weiterhin `view_home(...)` und erzeugen ihre Descriptoren auf dem dortigen Shadow. `buffer_copy(view)` verwendet ebenfalls `view_home(...)`; es existiert weiterhin keine separate, exakt ausgerichtete View-Copy.
+- Der Parent-Fork hat aber eine **partielle** 16-Byte-Behandlung für Root-UAV-Tabellen in `draw.rs`: Er berechnet `bias = offset & 15`, richtet den Descriptor-Start mit `offset - bias` aus und reicht `bias` über `USER_VIEW_BIAS` an den Shader weiter. Der benachbarte Kommentar sagt ausdrücklich, dass unaligned Adressen zuvor einen Null-Descriptor erhielten.
+- Diese Root-UAV-Sonderbehandlung deckt weder normale Descriptor-Heap-Raw-SRVs/UAVs noch den allgemeinen Refresh-/Writeback-Pfad ab. Sie darf nicht als vollständiger Fix missverstanden werden.
+- Der Parent-Fork enthält außerdem denselben logisch unerreichbaren `else if let Some(twin) = twin`-Zweig in `buffer_srv`/`buffer_uav`, der in Diagnose-PR #24 isoliert untersucht wurde.
+
+Damit ist die Quelle für den gesamten benötigten Exact-Copy-Mechanismus noch nicht gefunden; der Parent-Fork ist aber eine wertvolle Referenz für die Root-UAV-Bias-Weitergabe und bestätigt, dass die generelle Descriptor-Heap-Lösung dort noch offen ist.
+
+### Konsequenz / nächster Portierungsschritt
+
+Nicht `for_view` blind nachbauen. Zuerst muss ein eigener view-spezifischer Shadow-Lebenszyklus entworfen werden, der in unserem aktuellen Branch die vorhandenen Mechanismen korrekt nutzt: Initialbefüllung aus Titel-Speicher, listengebundener Refresh, UAV-Writeback in exakt den Originalbereich, Synchronisation mit `Step::Refresh`/`Run`, und Halten der Ressourcen bis Descriptor- und GPU-Verwendungen beendet sind. Anschließend die Root-View-Bias-Behandlung separat von den normalen Descriptor-Heap-Views prüfen.
+
+**Aktueller Branch-Stand:** Dokumentation um den Parent-Fork-Abgleich erweitert; Produktionscode unverändert; **kein Test gestartet**.
