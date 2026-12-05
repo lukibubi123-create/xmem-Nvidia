@@ -262,14 +262,7 @@ fn the_record_count_of_a_structured_buffer_nothing_reads() {
     let shader = build(&words, (4, 16)).expect("translates");
     let (data, texel) = ([0u32; 12], [[0.0; 4]; 1]);
     // The runtime makes structured views raw.
-    let views = [
-        View::Buffer {
-            data: &data,
-            stride: Stride::Raw,
-        },
-        View::Texture(1, 1, &texel),
-        View::RawUav(2),
-    ];
+    let views = [View::Cbv(&data), View::Texture(1, 1, &texel), View::RawUav(2)];
     for (label, got) in run(&shader, &views) {
         assert_eq!(got[..2], [3, 0], "{label}");
     }
@@ -465,7 +458,7 @@ fn multi_dword_cbuffer_load_does_not_wrap_component_offsets() {
     };
     let other = || View::Texture(1, 1, &texel);
     let twin_views = [
-        raw(&data),
+        View::Cbv(&data),
         other(),
         other(),
         other(),
