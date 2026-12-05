@@ -634,7 +634,7 @@ fn multi_dword_cbuffer_vector_load_does_not_wrap_component_offsets() {
             0xFA00_0000,
             0xBE8E_03FF, // s_mov_b32 s14, dynamic byte offset
             offset,
-            0x7E06_010E, // v_mov_b32 v3, s14
+            0x7E06_000E, // v_mov_b32 v3, s14
             0xE034_1000, // buffer_load_dwordx2 v[5:6], off, s[8:11], 0 offen
             0x8002_0503,
             0x7E08_0505, // v_readfirstlane_b32 s4, v5
