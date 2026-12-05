@@ -224,3 +224,52 @@ Wichtig: Die beiden `indirect`-Tests enthalten zwar später Compute-Ausführung 
 - Für die Unit-Tests keine Änderungen ableiten, solange ihre jeweiligen Fehlerursachen nicht separat belegt sind.
 
 **Status:** Hypothese dokumentiert; gleicher Treiber und ein reproduzierter verwandter Raw-Buffer-Fehler gefunden. Ein kausaler Zusammenhang mit den deformierten Lippen ist noch nicht nachgewiesen. Ein Zusammenhang mit den bisher roten Unit-Tests ist nach der Prüfung ihrer Fehlerpunkte derzeit unwahrscheinlich.
+
+
+## Descriptor-Cluster: Einordnung der vier Upstream-Fehler (2026-12-05)
+
+Die vier fehlgeschlagenen Host-Tests aus dem unveränderten NVIDIA-Upstream-Baseline-Lauf wurden erneut direkt mit dem Quellcode abgeglichen. Die drei Alignment-Tests und der Queue-Test scheitern aus zwei voneinander unabhängigen Gründen:
+
+### 1. Drei Tests haben alte 16-Byte-Erwartungen
+
+Betroffen:
+- `descriptor::host::tests::a_structured_view_made_raw_passes_the_host_check`
+- `descriptor::host::tests::raw_twins_show_the_views_bytes`
+- `descriptor::host::tests::views_off_their_elements_are_told`
+
+Der Produktionscode definiert in `descriptor/host.rs` `RAW_ALIGN: u64 = 4`. Die Tests im NVIDIA-Upstream erwarten dagegen an mehreren Stellen noch 16-Byte-Ausrichtung:
+- `raw_window(4, ...)` soll `None` liefern.
+- `twin_window` soll auf eine 16-Byte-Grenze abrunden.
+- `off_elements(8, 0, true, ...)` soll wegen der 16-Byte-Grenze `true` liefern.
+
+Mit `RAW_ALIGN = 4` sind diese Erwartungen rechnerisch falsch. Das erklärt die Assertion-Fehler, aber entscheidet noch nicht, ob die 4-Byte-Policy auf dem NVIDIA-Layer fachlich korrekt ist. Auffällig ist, dass Kommentare in derselben Datei weiterhin sagen, Raw-Views müssten auf 16 Bytes beginnen, während die Konstante 4 beträgt. Dieser Widerspruch muss als eigener Code-/Dokumentationspunkt offenbleiben, bis die tatsächliche vkd3d-proton- und NVIDIA-Layer-Semantik geklärt ist.
+
+### 2. Der Queue-Test erwartet ein Verhalten, das die Implementierung ausdrücklich nicht mehr hat
+
+Betroffen:
+- `descriptor::host::tests::slots_held_for_lack_of_room_come_back_when_there_is_room`
+
+Der Test erwartet, dass gehaltene Slots bei Frame 101 allein durch Zeitablauf wieder in `due` auftauchen. Die Implementierung setzt beim `hold` jedoch `due = u64::MAX`; sie beschreibt ausdrücklich, dass der Slot erst nach erneut gemeldetem Speicherplatz (`room`), Wake oder einem neuen Write wieder ausgegeben wird. Das ist Absicht: Auf einer vollen GPU sollen dieselben nicht ausführbaren Slots nicht bei jedem Durchlauf erneut die Queue blockieren.
+
+### 3. Historischer Beleg: Parent PR #191
+
+[PR #191](https://github.com/lobomfz/VIctory-xmem/pull/191) hat genau diese Test-Erwartungen aktualisiert, ohne Produktionscode zu ändern:
+- 16-Byte-Erwartungen durch Dword-/4-Byte-Erwartungen ersetzt und einen nicht-4-Byte-ausgerichteten Fall ergänzt.
+- Zeitablauf als Freigabe der gehaltenen Slots entfernt; explizite Wake-/Room-/Rewrite-Semantik getestet.
+- Der PR berichtet 26 Pass / 5 Fail vor und 32 Pass / 0 Fail nach der Testkorrektur auf RX 7900 XT, Wine 11.22 und dem Fork-vkd3d-proton.
+- Windows und andere Treiber waren ausdrücklich nicht getestet.
+
+Der NVIDIA-Fork hat diese Testaktualisierung nicht übernommen, obwohl er die zugehörigen Produktionsannahmen enthält. Daher laufen hier veraltete Test-Erwartungen gegen neuere Implementierungssemantik.
+
+### 4. Was daraus folgt – und was nicht
+
+- Die drei Alignment-Fehler sind keine Evidenz für den 620.73-Fehler bei 32-Bit-Offset-Arithmetik. Die Testwerte liegen im kleinen Bereich; geprüft werden Alignment und Fensterberechnung.
+- Der Queue-Fehler ist ein reiner CPU-seitiger Zustands-/Scheduling-Test und hat keinen Bezug zur Raw-Buffer-Arithmetik.
+- PR #191 liefert eine plausible, konkret begründete Testkorrektur, aber keinen NVIDIA-spezifischen Validierungsnachweis.
+- Die 4-Byte-Policy wird deshalb nicht blind zurück auf 16 gesetzt. Zuerst muss die Diskrepanz zwischen `RAW_ALIGN = 4`, den 16-Byte-Kommentaren, dem D3D12-Raw-View-Vertrag und dem tatsächlich verwendeten Wine/vkd3d-proton/NVIDIA-Layer-Pfad aufgelöst werden.
+
+### 5. Nächster Punkt im Descriptor-Cluster
+
+Der vierte Upstream-Fehler `descriptor::tests::views_die_with_their_resource` ist separat: Der ursprüngliche Test verwendet einen künstlichen, ungültigen COM-Resource-Pointer. Unter Windows führt der Recording-Pfad zur Dereferenzierung und Access Violation. Der bereits genehmigte Feature-Branch-Fix ersetzt diesen Pointer durch ein echtes Test-Resource-Objekt; der isolierte Test bestand danach. Das ist ein Test-Fixture-Fehler, nicht Raw-Alignment.
+
+Damit sind die vier Descriptor-Fehler aus dem Upstream-Baseline-Log klassifiziert: drei veraltete Alignment-Erwartungen, ein veralteter Queue-Zeitablauf-Test. Der Prozessabsturz im Resource-Lifetime-Test ist ein fünfter, separater Fixture-Fehler. Es ist noch keine Aussage darüber getroffen, ob die NVIDIA-Laufzeit selbst alle betreffenden Pfade korrekt ausführt.
