@@ -10316,7 +10316,8 @@ impl<'a> Lower<'a> {
                         let inside = self.s.m.cmp(b, pred::IUGE, a, addr);
                         let at = self.begin_guarded((k > 0).then_some(inside));
                         let x = self.cbuffer_dword(h, a);
-                        self.end_guarded(at, &[(x, self.s.m.i32(0))])[0]
+                        let zero = self.s.m.i32(0);
+                        self.end_guarded(at, &[(x, zero)])[0]
                     }
                 };
                 both.push((x, r));
@@ -10377,7 +10378,8 @@ impl<'a> Lower<'a> {
                     let sane = self.s.m.cmp(self.cur, pred::IULT, x, most);
                     x = self.s.m.select(self.cur, sane, x, zero);
                 }
-                let x = self.end_guarded(at, &[(x, self.s.m.i32(0))])[0];
+                let zero = self.s.m.i32(0);
+                let x = self.end_guarded(at, &[(x, zero)])[0];
                 self.write(inst, Reg::S(code + k as u8), x, None);
             }
             return Ok(());
