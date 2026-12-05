@@ -1299,6 +1299,12 @@ struct State {
     /// Latched scroll wheel key (0x81 up / 0x82 down) and expiry timestamp (us).
     #[cfg(windows)]
     wheel_hold: (u8, u64),
+    /// Remaining wheel notches, serialized so fast scroll bursts are not collapsed.
+    #[cfg(windows)]
+    wheel_pending: i32,
+    /// Brief key-up interval between repeated notches of the same direction.
+    #[cfg(windows)]
+    wheel_cooldown_until: u64,
     /// Latched map zoom direction (1=RT in / 2=LT out) and expiry timestamp (us).
     #[cfg(windows)]
     zoom_hold: (u8, u64),
@@ -1356,6 +1362,10 @@ impl Hub {
                 wheel_stick: mouse::WheelStick::default(),
                 #[cfg(windows)]
                 wheel_hold: (0, 0),
+                #[cfg(windows)]
+                wheel_pending: 0,
+                #[cfg(windows)]
+                wheel_cooldown_until: 0,
                 #[cfg(windows)]
                 zoom_hold: (0, 0),
             }),
@@ -1454,7 +1464,10 @@ impl State {
         let mut keys = keys;
         #[cfg(windows)]
         let stand_in = if mouse::native_input() {
-            const WHEEL_HOLD_US: u64 = 55_000;
+            // The action watcher samples at 50 ms; hold a wheel pulse across
+            // multiple watcher ticks, with an explicit key-up gap between notches.
+            const WHEEL_HOLD_US: u64 = 160_000;
+            const WHEEL_GAP_US: u64 = 8_000;
             let nm = mouse::read_native();
             let in_menu = victory_loader::keyboard_events::IN_MENU.load(Ordering::Relaxed);
             let in_map = victory_loader::keyboard_events::IN_MAP.load(Ordering::Relaxed);
@@ -1481,13 +1494,26 @@ impl State {
             }
 
             // Mouse wheel -> native WheelUp/WheelDown (0x81/0x82) outside map,
-            // or RT/LT map zoom inside map, latched briefly so 20-30 FPS polls never miss notches.
+            // or RT/LT map zoom inside map. Preserve every notch in a short queue:
+            // a burst must not collapse to one sign-only key press, and each
+            // repeated key needs a visible key-up edge for the title's action layer.
             if !in_map {
-                if nm.wheel > 0 {
-                    self.wheel_hold = (0x81, now + WHEEL_HOLD_US);
-                } else if nm.wheel < 0 {
-                    self.wheel_hold = (0x82, now + WHEEL_HOLD_US);
+                self.wheel_pending = self.wheel_pending.saturating_add(nm.wheel);
+                if self.wheel_hold.0 != 0 && now <= self.wheel_hold.1 {
+                    // Keep the current notch down until its full pulse expires.
+                } else if self.wheel_hold.0 != 0 {
+                    self.wheel_hold = (0, 0);
+                    self.wheel_cooldown_until = now.saturating_add(WHEEL_GAP_US);
+                } else if now >= self.wheel_cooldown_until && self.wheel_pending != 0 {
+                    let (vk, step) = if self.wheel_pending > 0 {
+                        (0x81, 1)
+                    } else {
+                        (0x82, -1)
+                    };
+                    self.wheel_pending -= step;
+                    self.wheel_hold = (vk, now.saturating_add(WHEEL_HOLD_US));
                 }
+
                 if self.wheel_hold.0 != 0 && now <= self.wheel_hold.1 {
                     let vk = self.wheel_hold.0;
                     let scan = if vk == 0x81 { 0x69 } else { 0x6a };
@@ -1498,11 +1524,11 @@ impl State {
                             ..Default::default()
                         });
                     }
-                } else {
-                    self.wheel_hold = (0, 0);
                 }
             } else {
                 self.wheel_hold = (0, 0);
+                self.wheel_pending = 0;
+                self.wheel_cooldown_until = 0;
             }
 
             let mut zoom = (0.0f32, 0.0f32);
@@ -2327,7 +2353,15 @@ mod host {
             }
             let mut state = XINPUT_STATE::default();
             // SAFETY: room for the state.
-            if unsafe { XInputGetState(slot as u32, &mut state) } != 0 {
+            let status = unsafe { XInputGetState(slot as u32, &mut state) };
+            if status != 0 {
+                // Report once per slot so Proton/XInput exposure can be diagnosed
+                // without flooding the log on the 125 Hz poll loop.
+                static REPORTED_EMPTY: AtomicU32 = AtomicU32::new(0);
+                let bit = 1u32 << slot;
+                if REPORTED_EMPTY.fetch_or(bit, Ordering::Relaxed) & bit == 0 {
+                    tracing::info!(slot, status, "XInput slot is not currently exposed to the game");
+                }
                 // A scripted run with no pad gets a host pad in slot 0: the
                 // title's account screen does not take the stand-in's A.
                 if slot == 0
