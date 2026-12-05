@@ -10297,8 +10297,12 @@ impl<'a> Lower<'a> {
                 // Skip the host load entirely when this component's address
                 // overflows; selecting an out-of-range sentinel is not enough
                 // because a large raw view could legally contain that sentinel.
-                let inside = self.s.m.cmp(b, pred::IUGE, a, addr);
-                let at = self.begin_guarded((k > 0).then_some(inside));
+                let at = if k > 0 {
+                    let inside = self.s.m.cmp(b, pred::IUGE, a, addr);
+                    self.begin_guarded(Some(inside))
+                } else {
+                    None
+                };
                 let mask = self.s.m.i8(1);
                 let (u, al) = (self.s.m.undef(self.s.t.i32), self.s.m.i32(4));
                 let r = self.s.op(
@@ -10342,8 +10346,12 @@ impl<'a> Lower<'a> {
                         // path when the host has no raw twins. The component
                         // address must not wrap: otherwise FFFFFFFC + 4
                         // aliases byte zero and returns the first dword.
-                        let inside = self.s.m.cmp(b, pred::IUGE, a, addr);
-                        let at = self.begin_guarded((k > 0).then_some(inside));
+                        let at = if k > 0 {
+                            let inside = self.s.m.cmp(b, pred::IUGE, a, addr);
+                            self.begin_guarded(Some(inside))
+                        } else {
+                            None
+                        };
                         let x = self.cbuffer_dword(h, a);
                         let zero = self.s.m.i32(0);
                         self.end_guarded(at, &[(x, zero)])[0]
@@ -10392,8 +10400,12 @@ impl<'a> Lower<'a> {
                 // This is the ordinary used-SRV route taken by scalar
                 // loads in the regression test (not the picked-view path).
                 // Do not let a later component wrap to byte zero.
-                let inside = self.s.m.cmp(c, pred::IUGE, a, addr);
-                let at = self.begin_guarded((k > 0).then_some(inside));
+                let at = if k > 0 {
+                    let inside = self.s.m.cmp(c, pred::IUGE, a, addr);
+                    self.begin_guarded(Some(inside))
+                } else {
+                    None
+                };
                 let a = self.at(h, a, 4);
                 let mask = self.s.m.i8(1);
                 let (u, al) = (self.s.m.undef(self.s.t.i32), self.s.m.i32(4));
