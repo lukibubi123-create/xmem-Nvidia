@@ -140,5 +140,15 @@ case "$mode" in
     if [ -n "${WARM_LIMIT:-}" ]; then args+=(--limit "$WARM_LIMIT"); fi;;
   play) args=(run "$(win "$GAME/game_scarlett_master.exe")" --execute --console "${CONSOLE:-series-x}");;
 esac
-exec systemd-run --user --scope --collect -q --unit "um-$mode-$$" -p "MemoryMax=${cap}M" -p MemorySwapMax=2G -- \
+# Keep the game and every helper in one cgroup: an OOM must not leave
+# half of the Wine process tree running after the main process is killed.
+scope_props=(-p "MemoryMax=${cap}M" -p MemorySwapMax=2G -p KillMode=control-group)
+systemd_version=$(systemd-run --version | awk 'NR == 1 {print $2}')
+if [[ "$systemd_version" =~ ^[0-9]+$ ]] && (( systemd_version >= 253 )); then
+  # OOMPolicy=kill makes the kernel kill the whole scope on cgroup OOM.
+  scope_props+=(-p OOMPolicy=kill)
+else
+  echo "warning: systemd 253+ required for group OOM handling; using the available scope cleanup only" >&2
+fi
+exec systemd-run --user --scope --collect -q --unit "um-$mode-$" "${scope_props[@]}" -- \
   unshare -rnm --propagation private "$root/tools/play-wine.sh" "$exe" "${args[@]}"
