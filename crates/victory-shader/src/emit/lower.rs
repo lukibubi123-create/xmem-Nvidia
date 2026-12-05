@@ -10468,8 +10468,12 @@ impl<'a> Lower<'a> {
                     let off = self.s.m.i32(4 * k);
                     let a = self.s.m.bin(c, Bin::Add, addr, off);
                     let b = self.cur;
-                    let inside = self.s.m.cmp(b, pred::IUGE, a, addr);
-                    let at = self.begin_guarded((k > 0).then_some(inside));
+                    let at = if k > 0 {
+                        let inside = self.s.m.cmp(b, pred::IUGE, a, addr);
+                        self.begin_guarded(Some(inside))
+                    } else {
+                        None
+                    };
                     let x = self.cbuffer_dword(h, a);
                     let zero = self.s.m.i32(0);
                     self.end_guarded(at, &[(x, zero)])[0]
