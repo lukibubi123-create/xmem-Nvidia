@@ -10262,18 +10262,27 @@ impl<'a> Lower<'a> {
                 let b = self.cur;
                 let off = self.s.m.i32(4 * k);
                 let a = self.s.m.bin(b, Bin::Add, addr, off);
+                // The console advances each dword's address without wrapping.
+                // A 32-bit add here would otherwise turn (for example)
+                // 0xFFFF_FFFC + 4 into byte zero and read the first record.
+                // Skip the host load entirely when this component's address
+                // overflows; selecting an out-of-range sentinel is not enough
+                // because a large raw view could legally contain that sentinel.
+                let inside = self.s.m.cmp(b, pred::IUGE, a, addr);
+                let at = self.begin_guarded((k > 0).then_some(inside));
                 let mask = self.s.m.i8(1);
                 let (u, al) = (self.s.m.undef(self.s.t.i32), self.s.m.i32(4));
                 let r = self.s.op(
-                    b,
+                    self.cur,
                     "rawBufferLoad.f32",
                     Attr::ReadOnly,
                     self.s.t.res_ret,
                     139,
                     &[h, a, u, mask, al],
                 );
-                let x = self.s.m.extract(b, r, 0);
+                let x = self.s.m.extract(self.cur, r, 0);
                 let x = self.as_int(x);
+                let x = self.end_guarded(at, &[(x, zero)])[0];
                 raw.push((x, zero));
             }
             let raw = self.end_guarded(at, &raw);
@@ -10300,7 +10309,15 @@ impl<'a> Lower<'a> {
                     None => {
                         let off = self.s.m.i32(4 * k as u32);
                         let a = self.s.m.bin(b, Bin::Add, addr, off);
-                        self.cbuffer_dword(h, a)
+                        // Raw (stride-zero) views take this constant-buffer
+                        // path when the host has no raw twins. The component
+                        // address must not wrap: otherwise FFFFFFFC + 4
+                        // aliases byte zero and returns the first dword.
+                        let inside = self.s.m.cmp(b, pred::IUGE, a, addr);
+                        let at = self.begin_guarded((k > 0).then_some(inside));
+                        let x = self.cbuffer_dword(h, a);
+                        let zero = self.s.m.i32(0);
+                        self.end_guarded(at, &[(x, zero)])[0]
                     }
                 };
                 both.push((x, r));
@@ -10334,28 +10351,35 @@ impl<'a> Lower<'a> {
                 }
                 return Ok(());
             }
-            let c = self.cur;
             for k in 0..count {
+                let c = self.cur;
                 let off = self.s.m.i32(4 * k);
                 let a = self.s.m.bin(c, Bin::Add, addr, off);
+                // This is the ordinary used-SRV route taken by scalar
+                // loads in the regression test (not the picked-view path).
+                // Do not let a later component wrap to byte zero.
+                let inside = self.s.m.cmp(c, pred::IUGE, a, addr);
+                let at = self.begin_guarded((k > 0).then_some(inside));
                 let a = self.at(h, a, 4);
                 let mask = self.s.m.i8(1);
                 let (u, al) = (self.s.m.undef(self.s.t.i32), self.s.m.i32(4));
                 let r = self.s.op(
-                    c,
+                    self.cur,
                     "rawBufferLoad.f32",
                     Attr::ReadOnly,
                     self.s.t.res_ret,
                     139,
                     &[h, a, u, mask, al],
                 );
-                let x = self.s.m.extract(c, r, 0);
+                let x = self.s.m.extract(self.cur, r, 0);
                 let mut x = self.as_int(x);
                 if size && root {
                     let (most, zero) = (self.s.m.i32(1 << 20), self.s.m.i32(0));
-                    let sane = self.s.m.cmp(c, pred::IULT, x, most);
-                    x = self.s.m.select(c, sane, x, zero);
+                    let sane = self.s.m.cmp(self.cur, pred::IULT, x, most);
+                    x = self.s.m.select(self.cur, sane, x, zero);
                 }
+                let zero = self.s.m.i32(0);
+                let x = self.end_guarded(at, &[(x, zero)])[0];
                 self.write(inst, Reg::S(code + k as u8), x, None);
             }
             return Ok(());

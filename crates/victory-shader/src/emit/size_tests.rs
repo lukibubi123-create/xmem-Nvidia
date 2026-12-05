@@ -368,6 +368,46 @@ fn large_structured_indices_do_not_wrap_into_the_buffer() {
     }
 }
 
+/// A multi-dword scalar raw-buffer load must not wrap a later component
+/// back to dword zero when its 32-bit byte offset overflows.
+#[test]
+fn multi_dword_scalar_buffer_load_does_not_wrap_component_offsets() {
+    let program = |offset: u32| {
+        let load = [
+            0xF408_0601, // s_load_dwordx4 s[24:27], s[2:3], 0: the SRV descriptor
+            0xFA00_0000,
+            0xBE8C_03FF, // s_mov_b32 s12, offset
+            offset,
+            0xF424_010C, // s_buffer_load_dwordx2 s[4:5], s[24:27], s12
+            0x1800_0000,
+        ];
+        [TABLE, &load, STORE].concat()
+    };
+    let shader = build(&program(0xFFFF_FFFC), (4, 0)).expect("translates");
+    let (data, texel) = ([77u32, 88, 99, 111], [[0.0; 4]; 1]);
+    let views = [
+        View::Buffer {
+            data: &data,
+            stride: Stride::Raw,
+        },
+        View::Texture(1, 1, &texel),
+        View::RawUav(2),
+    ];
+    for (label, got) in run(&shader, &views) {
+        assert_eq!(
+            got[..2],
+            [0, 0],
+            "{label}: the second dword wrapped from 0xFFFF_FFFC to the sentinel at byte zero"
+        );
+    }
+
+    // Control: the same instruction reads both in-range dwords normally.
+    let shader = build(&program(0), (4, 0)).expect("translates");
+    for (label, got) in run(&shader, &views) {
+        assert_eq!(got[..2], [77, 88], "{label}: in-range control");
+    }
+}
+
 /// An upscaler counts its groups in a texture with atomics and sets the
 /// counter back with a store of one channel, 16 bits wide.
 #[test]
