@@ -76,7 +76,7 @@ Das ist nicht nur eine theoretische Randbedingung: Im NVIDIA-Fork steht im Komme
 - `twin_window` richtet die Raw-Kopie auf 4 statt 16 Byte aus.
 - `off_elements` verwendet dieselbe 4-Byte-Grenze.
 
-Ein Raw-SRV mit `FirstElement = 1` entspricht einem Byteoffset von 4. Das ist nach dem dokumentierten D3D12-Raw-View-Vertrag nicht 16-Byte-ausgerichtet. Die Parent-Teständerung, die genau diesen Fall akzeptiert, ist deshalb **kein ausreichender Beleg für gültiges D3D12-Verhalten**.
+Ein Raw-SRV mit `FirstElement = 1` entspricht einem Byteoffset von 4. Das ist nach dem dokumentierten D3D12-Raw-View-Vertrag nicht 16-Byte-ausgerichtet. Die Parent-Teständerung, die genau diesen Fall akzeptiert, ist deshalb **kein ausreichender Beleg für gültiges D3D12-Verhalten**. Dass die frühere Implementierung 4 Byte ausdrücklich an den aktiven Unified-Memory-Pfad band, ist ein Hinweis auf eine beabsichtigte Sonderbehandlung – aber noch keine Erklärung, wie diese mit der D3D12-API-Anforderung vereinbar sein soll.
 
 **Aktueller Zwischenstand:** Die drei fehlschlagenden NVIDIA-Tests können eine echte Implementierungslücke aufdecken. Der Parent hat die Tests zwar später auf 4 Byte gelockert, doch diese Lockerung scheint dem dokumentierten D3D12-Raw-View-Vertrag zu widersprechen. Wir dürfen diese drei Tests daher nicht einfach als veraltet markieren oder entfernen. Die 16-Byte-Anforderung bleibt vorläufig die technisch besser belegte Erwartung.
 
