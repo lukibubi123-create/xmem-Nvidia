@@ -12476,6 +12476,27 @@ impl<'a> Lower<'a> {
         h
     }
 
+    /// Structured views are lowered to raw byte-addressed views because
+    /// NVIDIA does not reliably return data from raw loads through a
+    /// structured descriptor. Keep the element-to-byte conversion here:
+    /// DXIL's raw-buffer byte offset is 32-bit, and signed-high offsets or
+    /// a wrapped multiply can otherwise address the beginning of the view.
+    fn structured_byte_offset(&mut self, element: V, offset: V, stride: u32) -> V {
+        let c = self.cur;
+        let stride_value = self.s.m.i32(stride);
+        let product = self.s.m.bin(c, Bin::Mul, element, stride_value);
+        let byte = self.s.m.bin(c, Bin::Add, product, offset);
+        let max_element = self.s.m.i32(u32::MAX / stride);
+        let two_gib = self.s.m.i32(0x8000_0000);
+        let too_many = self.s.m.cmp(c, pred::IUGT, element, max_element);
+        let add_wrapped = self.s.m.cmp(c, pred::IULT, byte, product);
+        let high_bit = self.s.m.cmp(c, pred::IUGE, byte, two_gib);
+        let outside = self.s.m.i32(0x7fff_ffff);
+        let byte = self.s.m.select(c, too_many, outside, byte);
+        let byte = self.s.m.select(c, add_wrapped, outside, byte);
+        self.s.m.select(c, high_bit, outside, byte)
+    }
+
     fn at(&mut self, h: V, off: V, bytes: u32) -> V {
         let Some(&(base, len)) = self.based.get(&h) else {
             return off;
@@ -17470,9 +17491,10 @@ impl<'a> Lower<'a> {
             && u.stride >= 4
             && u.stride.is_multiple_of(4)
         {
-            let k = self.s.m.i32(u.stride);
-            let at = self.s.m.bin(c, Bin::Mul, element, k);
-            off = self.s.m.bin(c, Bin::Add, at, off);
+            // Do the stride multiplication before creating a raw view
+            // offset. A 32-bit wrap (or the signed-high half of the DXIL
+            // offset range) must become an out-of-range access, never byte 0.
+            off = self.structured_byte_offset(element, off, u.stride);
             index = None;
         }
         if used.is_some_and(|u| u.kind == ResourceType::Cbv) && !typed {

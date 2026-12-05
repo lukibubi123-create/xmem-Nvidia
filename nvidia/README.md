@@ -73,6 +73,32 @@ part (counted as `split`/`unaligned` in the layer's log line).
 
 ## Shaders and pipelines
 
+## Large structured-buffer offsets
+
+Structured-buffer reads are served through raw host views on the NVIDIA
+path. The shader translator therefore converts an element index to a byte
+offset using the view's stride before issuing the raw-buffer operation.
+
+That conversion must not wrap in 32-bit arithmetic. A wrapped product can
+turn an out-of-range index into byte offset zero (and return valid-looking
+data from the start of a small buffer). The translator now checks the
+multiply, the addition of the instruction's byte offset, and the signed-high
+half of the 32-bit DXIL raw-buffer offset range. Those cases are sent to an
+out-of-range sentinel instead of being allowed to alias the start of the view.
+
+The regression test
+`large_structured_indices_do_not_wrap_into_the_buffer` covers both the
+2 GiB signed boundary and the 4 GiB multiplication-wrap boundary using a
+small buffer whose first dword contains a sentinel value. This is a shader
+translation regression test; it does not require launching the game.
+
+**Current limit:** structured raw-buffer accesses at byte offsets of 2 GiB
+or greater are treated as out of range. Supporting valid resources beyond
+that boundary requires windowed host descriptors (or an equivalent
+64-bit-addressing strategy); simply allowing the signed-high offset would
+reintroduce driver-dependent wraparound.
+
+
 NVIDIA runs waves of 32 lanes, the console 64. A console wave is then two host
 waves, which meet where they exchange lane masks and lane values and around
 shared memory. Where those places sit inside branches that only some lanes
