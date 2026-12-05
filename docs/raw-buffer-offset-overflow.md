@@ -29,6 +29,12 @@ This is a concrete arithmetic weakness in the guard, but it is not yet proof tha
 
 Relevant call sites include scalar buffer loads of multiple dwords in `Lower::smem`, including raw descriptor paths and the `constants_raw` path. The helper is also used to read the host's slot-stride table.
 
+### `s_buffer_load_dwordxN` — default scalar path
+
+In `Lower::smem`, when the optional `WIDE` shader optimization is disabled (the default), a multi-dword scalar load loops over components and forms each address as `addr + 4 * k` before calling `at(h, a, 4)`. That addition is 32-bit. For `addr = 0xFFFFFFFC`, component 1 wraps to zero and its independent range check can accept the start of a small view. This is a more direct candidate than the vector-load-only path above and is the first regression target.
+
+A focused test is being added to `size_tests.rs`: it uses `s_buffer_load_dwordx2`, a dynamic scalar offset of `0xFFFFFFFC`, and a tiny raw SRV whose first dword is 77. The required result is zero for both components; the same instruction at offset zero must still return the in-range control values.
+
 ### `Lower::at` — shared range helper
 
 `at(h, off, bytes)` checks the last byte using `off + (bytes - 1) < len`. For aligned dword accesses of four bytes, `off + 3` does not wrap when `off` is a valid 4-byte-aligned `u32` start. Larger spans and callers that form their own component ends still need explicit overflow handling.
