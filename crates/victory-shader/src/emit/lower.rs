@@ -10172,14 +10172,13 @@ impl<'a> Lower<'a> {
                 let x = self.s.m.extract(c, r, k);
                 let mut x = self.as_int(x);
                 let check_len = len.is_some() && k > 0;
-                if check_wrap || check_len {
+                let check_component_wrap = check_wrap && (first > 0 || k > 0);
+                if check_component_wrap || check_len {
                     // Check against the original base, not merely start:
                     // a later four-dword chunk can itself have wrapped.
-                    // Including the last byte also catches an unaligned dword
-                    // whose four-byte span crosses the 32-bit boundary.
                     let reach = self.s.m.i32(4 * k + 3);
                     let end = self.s.m.bin(c, Bin::Add, start, reach);
-                    let mut inside = if check_wrap {
+                    let mut inside = if check_component_wrap {
                         Some(self.s.m.cmp(c, pred::IUGE, end, addr))
                     } else {
                         None
@@ -10296,9 +10295,9 @@ impl<'a> Lower<'a> {
                 // The console advances each dword's address without wrapping.
                 // A 32-bit add here would otherwise turn (for example)
                 // 0xFFFF_FFFC + 4 into byte zero and read the first record.
-                // Skip the host load entirely when this component's address
-                // overflows; selecting an out-of-range sentinel is not enough
-                // because a large raw view could legally contain that sentinel.
+                // The load is read-only, so keep it branchless and mask its
+                // result on overflow. Never redirect to a magic out-of-range
+                // sentinel: a large raw view could legally contain that offset.
                 let inside = (k > 0).then(|| self.s.m.cmp(b, pred::IUGE, a, addr));
                 let mask = self.s.m.i8(1);
                 let (u, al) = (self.s.m.undef(self.s.t.i32), self.s.m.i32(4));
