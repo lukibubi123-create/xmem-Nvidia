@@ -596,6 +596,72 @@ fn a_picked_buffer_is_read_at_its_raw_twin() {
     }
 }
 
+/// A scalar multi-dword load through a dynamically picked heap view must
+/// not wrap, both when the host supplies a raw twin and when it falls back
+/// to the constant-buffer view.
+#[test]
+fn picked_scalar_buffer_load_does_not_wrap_component_offsets() {
+    let program = |offset: u32| {
+        let words = [
+            0xBE86_0301, // s_mov_b32 s6, s1: resource heap
+            0xBE87_0380, // s_mov_b32 s7, 0
+            0xBE8C_03FF, // s_mov_b32 s12, 32: descriptor slot 1
+            32,
+            0xF408_0203, // s_load_dwordx4 s[8:11], s[6:7], s12
+            0x1800_0000,
+            0xBE8D_03FF, // s_mov_b32 s13, dynamic byte offset
+            offset,
+            0xF424_010D, // s_buffer_load_dwordx2 s[4:5], s[8:11], s13
+            0x1800_0000,
+        ];
+        [TABLE, &words, STORE].concat()
+    };
+    let (title, twin, last, texel) = (
+        [1u32, 2, 3, 4],
+        [5u32, 6, 7, 8],
+        [9u32, 10, 11, 12],
+        [[0.0; 4]; 1],
+    );
+    let raw = |data| View::Buffer {
+        data,
+        stride: Stride::Raw,
+    };
+    let views = |twins: bool| {
+        let uav = |here: bool| {
+            if here {
+                View::RawUav(2)
+            } else {
+                View::Texture(1, 1, &texel)
+            }
+        };
+        [
+            View::Texture(1, 1, &texel),
+            raw(&title),
+            uav(!twins),
+            View::Texture(1, 1, &texel),
+            View::Texture(1, 1, &texel),
+            raw(&twin),
+            uav(twins),
+            raw(&last),
+        ]
+    };
+
+    for first in [0, 4] {
+        super::shader::RAW_VIEWS_HERE.set(Some(first));
+        let out_of_range = build(&program(0xFFFF_FFFC), (8, 0)).expect("translates");
+        let in_range = build(&program(0), (8, 0)).expect("translates");
+        super::shader::RAW_VIEWS_HERE.set(None);
+
+        for (label, got) in run(&out_of_range, &views(first != 0)) {
+            assert_eq!(got[..2], [0, 0], "{label}: raw_views={first}");
+        }
+        let want = if first == 0 { [1, 2] } else { [5, 6] };
+        for (label, got) in run(&in_range, &views(first != 0)) {
+            assert_eq!(got[..2], want, "{label}: raw_views={first}");
+        }
+    }
+}
+
 /// A table's buffer read as raw bytes is read at its raw twin too.
 #[test]
 fn a_tables_raw_buffer_is_read_at_its_raw_twin() {
