@@ -150,5 +150,5 @@ if [[ "$systemd_version" =~ ^[0-9]+$ ]] && (( systemd_version >= 253 )); then
 else
   echo "warning: systemd 253+ required for group OOM handling; using the available scope cleanup only" >&2
 fi
-exec systemd-run --user --scope --collect -q --unit "um-$mode-$" "${scope_props[@]}" -- \
+exec systemd-run --user --scope --collect -q --unit "um-$mode-$BASHPID" "${scope_props[@]}" -- \
   unshare -rnm --propagation private "$root/tools/play-wine.sh" "$exe" "${args[@]}"
