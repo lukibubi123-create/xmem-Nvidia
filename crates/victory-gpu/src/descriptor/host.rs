@@ -3832,6 +3832,19 @@ pub(crate) fn half_format(format: u32) -> Option<u32> {
     }
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum TwinKind {
+    Half(u32),
+    Raw,
+}
+
+/// Which alternate descriptor a buffer slot needs: preserve the integer
+/// half-format view where the shader uses 16-bit typed access; otherwise
+/// make the raw view used by byte-address loads.
+fn twin_kind(format: u32) -> TwinKind {
+    half_format(format).map_or(TwinKind::Raw, TwinKind::Half)
+}
+
 fn uav_desc(words: &[u32; 10]) -> D3D12_UNORDERED_ACCESS_VIEW_DESC {
     let mut words = *words;
     words[0] = crate::resource::pc_format(words[0]);
@@ -4384,39 +4397,42 @@ fn buffer_srv(
             .CreateShaderResourceView(&shadow.buffer, Some(&desc), at)
     };
     if let Some(twin) = twin {
-        if let Some(format) = half_format(desc.Format.0 as u32) {
-            desc.Format = DXGI_FORMAT(format as i32);
-        }
-        // SAFETY: a live buffer and a slot of our heap.
-        unsafe {
-            host.device
-                .CreateShaderResourceView(&shadow.buffer, Some(&desc), twin)
-        };
-    } else if let Some(twin) = twin {
-        let window = twin_window(desc.Format, first, count, stride, raw, width);
-        if let Some((first, count, by)) = window {
-            desc.Format = DXGI_FORMAT_R32_TYPELESS;
-            desc.Anonymous.Buffer = D3D12_BUFFER_SRV {
-                FirstElement: first,
-                NumElements: count,
-                StructureByteStride: 0,
-                Flags: D3D12_BUFFER_SRV_FLAG_RAW,
-            };
-            // SAFETY: a live buffer and a slot of our heap.
-            let start = unsafe {
-                host.device
-                    .CreateShaderResourceView(&shadow.buffer, Some(&desc), twin);
-                shadow.buffer.GetGPUVirtualAddress() + first * 4
-            };
-            if by > 0
-                && !(staged(false, 1).is_some_and(|s| s.ptr == twin.ptr)
-                    && move_raw(twin, start, count.saturating_mul(4), by))
-            {
-                TWINS[2].fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                null_buffer_view(twin);
+        match twin_kind(desc.Format.0 as u32) {
+            TwinKind::Half(format) => {
+                desc.Format = DXGI_FORMAT(format as i32);
+                // SAFETY: a live buffer and a slot of our heap.
+                unsafe {
+                    host.device
+                        .CreateShaderResourceView(&shadow.buffer, Some(&desc), twin)
+                };
             }
-        } else {
-            null_buffer_view(twin);
+            TwinKind::Raw => {
+                let window = twin_window(desc.Format, first, count, stride, raw, width);
+                if let Some((first, count, by)) = window {
+                    desc.Format = DXGI_FORMAT_R32_TYPELESS;
+                    desc.Anonymous.Buffer = D3D12_BUFFER_SRV {
+                        FirstElement: first,
+                        NumElements: count,
+                        StructureByteStride: 0,
+                        Flags: D3D12_BUFFER_SRV_FLAG_RAW,
+                    };
+                    // SAFETY: a live buffer and a slot of our heap.
+                    let start = unsafe {
+                        host.device
+                            .CreateShaderResourceView(&shadow.buffer, Some(&desc), twin);
+                        shadow.buffer.GetGPUVirtualAddress() + first * 4
+                    };
+                    if by > 0
+                        && !(staged(false, 1).is_some_and(|s| s.ptr == twin.ptr)
+                            && move_raw(twin, start, count.saturating_mul(4), by))
+                    {
+                        TWINS[2].fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                        null_buffer_view(twin);
+                    }
+                } else {
+                    null_buffer_view(twin);
+                }
+            }
         }
     }
     Some(Some(shadow.buffer.clone()))
@@ -4551,48 +4567,51 @@ fn buffer_uav(
         )
     };
     if let Some(twin) = twin {
-        if let Some(format) = half_format(desc.Format.0 as u32) {
-            desc.Format = DXGI_FORMAT(format as i32);
-        }
-        // SAFETY: a live buffer and a slot of our heap.
-        unsafe {
-            host.device.CreateUnorderedAccessView(
-                &shadow.buffer,
-                None::<&ID3D12Resource>,
-                Some(&desc),
-                twin,
-            )
-        };
-    } else if let Some(twin) = twin {
-        let window = twin_window(desc.Format, first, count, stride, raw, width);
-        if let Some((first, count, by)) = window {
-            desc.Format = DXGI_FORMAT_R32_TYPELESS;
-            desc.Anonymous.Buffer = D3D12_BUFFER_UAV {
-                FirstElement: first,
-                NumElements: count,
-                StructureByteStride: 0,
-                CounterOffsetInBytes: 0,
-                Flags: D3D12_BUFFER_UAV_FLAG_RAW,
-            };
-            // SAFETY: a live buffer and a slot of our heap.
-            let start = unsafe {
-                host.device.CreateUnorderedAccessView(
-                    &shadow.buffer,
-                    None::<&ID3D12Resource>,
-                    Some(&desc),
-                    twin,
-                );
-                shadow.buffer.GetGPUVirtualAddress() + first * 4
-            };
-            if by > 0
-                && !(staged(false, 1).is_some_and(|s| s.ptr == twin.ptr)
-                    && move_raw(twin, start, count.saturating_mul(4), by))
-            {
-                TWINS[2].fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                null_buffer_view(twin);
+        match twin_kind(desc.Format.0 as u32) {
+            TwinKind::Half(format) => {
+                desc.Format = DXGI_FORMAT(format as i32);
+                // SAFETY: a live buffer and a slot of our heap.
+                unsafe {
+                    host.device.CreateUnorderedAccessView(
+                        &shadow.buffer,
+                        None::<&ID3D12Resource>,
+                        Some(&desc),
+                        twin,
+                    )
+                };
             }
-        } else {
-            null_buffer_view(twin);
+            TwinKind::Raw => {
+                let window = twin_window(desc.Format, first, count, stride, raw, width);
+                if let Some((first, count, by)) = window {
+                    desc.Format = DXGI_FORMAT_R32_TYPELESS;
+                    desc.Anonymous.Buffer = D3D12_BUFFER_UAV {
+                        FirstElement: first,
+                        NumElements: count,
+                        StructureByteStride: 0,
+                        CounterOffsetInBytes: 0,
+                        Flags: D3D12_BUFFER_UAV_FLAG_RAW,
+                    };
+                    // SAFETY: a live buffer and a slot of our heap.
+                    let start = unsafe {
+                        host.device.CreateUnorderedAccessView(
+                            &shadow.buffer,
+                            None::<&ID3D12Resource>,
+                            Some(&desc),
+                            twin,
+                        );
+                        shadow.buffer.GetGPUVirtualAddress() + first * 4
+                    };
+                    if by > 0
+                        && !(staged(false, 1).is_some_and(|s| s.ptr == twin.ptr)
+                            && move_raw(twin, start, count.saturating_mul(4), by))
+                    {
+                        TWINS[2].fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                        null_buffer_view(twin);
+                    }
+                } else {
+                    null_buffer_view(twin);
+                }
+            }
         }
     }
     Some(Some(shadow.buffer.clone()))
@@ -5822,6 +5841,17 @@ mod tests {
         assert_eq!(twin_window(none, 1, 3, 24, false, 4096), Some((4, 20, 8)));
         assert_eq!(twin_window(u32s, 1, 10, 0, false, 4096), Some((0, 11, 4)));
         assert_eq!(twin_window(u32s, 1, 10, 0, false, 4), None);
+    }
+
+    #[test]
+    fn buffer_twins_choose_the_raw_path_unless_a_half_format_is_needed() {
+        assert_eq!(twin_kind(10), TwinKind::Half(12));
+        assert_eq!(twin_kind(14), TwinKind::Half(12));
+        assert_eq!(twin_kind(34), TwinKind::Half(36));
+        assert_eq!(twin_kind(54), TwinKind::Half(57));
+        assert_eq!(twin_kind(42), TwinKind::Raw);
+        assert_eq!(twin_kind(57), TwinKind::Raw);
+        assert_eq!(twin_kind(DXGI_FORMAT_UNKNOWN.0 as u32), TwinKind::Raw);
     }
 
     /// What a slot is made as is made beside the heap and copied in whole: the
