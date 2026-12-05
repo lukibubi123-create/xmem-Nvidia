@@ -1641,6 +1641,7 @@ pub(crate) fn for_view(
     if alignment == 0
         || len == 0
         || shadow.offset_in(address).is_none()
+        || len > shadow.left(address)
         || shadow.offset(address).is_multiple_of(alignment)
     {
         return Some(shadow);
