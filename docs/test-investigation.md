@@ -46,7 +46,13 @@ Im Parent-Repository lässt sich die Entwicklung der Alignment-Logik nachvollzie
 - In einem älteren Parent-Stand war `raw_align()` dynamisch: `4`, wenn `um::on()` wahr war, sonst `16`. `um::on()` gab dort `get().is_some()` zurück – also ob der Unified-Memory-Pfad initialisiert war. Die damalige UM-Implementierung beschreibt sich als AMD/RADV-Pfad.
 - Im Stand des Commits [`2773fdfa`](https://github.com/lobomfz/VIctory-xmem/commit/2773fdfa6df579afc47b5a4a3912458dd453ef36) war daraus `RAW_ALIGN = 4` geworden.
 - Die zugehörigen Tests erwarteten zu diesem Zeitpunkt weiterhin 16-Byte-Verhalten.
-- Am 2. Dezember änderte Parent-Commit [`06589c54`](https://github.com/lobomfz/VIctory-xmem/commit/06589c54e3c881397db6e6c310515e803f97a9c4) die Tests auf Dword-/4-Byte-Verhalten. Der Patch änderte die Testfälle und Kommentare, nicht die Alignment-Implementierung.
+- Am 2. Dezember wurde diese Änderung als [PR #191](https://github.com/lobomfz/VIctory-xmem/pull/191) eingereicht und gemergt (Commit [`06589c54`](https://github.com/lobomfz/VIctory-xmem/commit/06589c54e3c881397db6e6c310515e803f97a9c4)). Der PR-Titel lautet „tests: exercise dword-aligned views and explicit texture wakeups“. Es war ausdrücklich ein **Test-only-Patch**, keine Änderung der Produktionsimplementierung.
+
+Die PR-Beschreibung nennt den konkreten Anlass: Auf dem damaligen Basis-Commit `d044248` schlugen unter dem Linux-Stack des Forks fünf Descriptor-Tests fehl. Der Patch sollte die drei Ursachen in den Tests abbilden, ohne Produktionscode zu ändern. Für die Alignment-Tests heißt es ausdrücklich: „The fork uses four-byte raw alignment.“ Die Fälle wurden deshalb so umgestellt, dass gültige Dword-Offsets akzeptiert und nicht auf Dword-Grenzen liegende Offsets abgelehnt werden.
+
+Der Autor dokumentiert auch den Umfang der Validierung: Auf einer **RX 7900 XT mit Wine 11.22 und dem Fork-eigenen vkd3d-proton** lief die Teilmenge `descriptor::host::tests` vor dem Patch mit 26 bestanden / 5 fehlgeschlagen und danach mit 32 bestanden / 0 fehlgeschlagen. **Windows und andere Treiber wurden ausdrücklich nicht getestet.** Es gibt im PR keine Review-Kommentare oder weitere Diskussion, die eine breitere API-Kompatibilität belegen.
+
+Damit ist der Grund für das „Lockern“ der Tests jetzt belegt: Die Tests wurden an das bereits vorhandene 4-Byte-Verhalten des Forks und an das beobachtete Linux-/vkd3d-proton-Verhalten angepasst, damit die Descriptor-Testgruppe auf der getesteten AMD-Karte besteht. Es war keine nachgewiesene Korrektur eines D3D12-Vertrags und auch kein NVIDIA-Hardware-Test.
 
 Beispiele aus diesem Test-Update:
 
@@ -55,6 +61,10 @@ Beispiele aus diesem Test-Update:
 - `off_elements`: mehrere 16-Byte-Erwartungen wurden durch Dword-Erwartungen ersetzt.
 
 Damit ist die frühere Erklärung „der NVIDIA-Fork hat die Tests geändert, aber den Code nicht nachgezogen“ zu grob: Die NVIDIA-Tests sind älter; das Parent-Repository hat sie später an den 4-Byte-Code angepasst. **Ob diese spätere Testanpassung technisch richtig war, ist aber eine andere Frage.**
+
+#### Einordnung der PR-Begründung
+
+Die PR-Begründung erklärt, **warum der Autor die Tests geändert hat**, aber nicht, warum das 4-Byte-Verhalten ursprünglich in die Implementierung kam oder ob es auf nativen Windows-D3D12-Treibern gültig ist. Das getestete System war eine AMD RX 7900 XT unter Linux/Wine/vkd3d-proton – gerade kein NVIDIA-Windows-Test. Die Änderung belegt daher Kompatibilität mit diesem konkreten Stack, nicht mit allen D3D12-Implementierungen.
 
 #### Technischer Gegencheck: D3D12 verlangt 16 Byte für Raw-Views
 
@@ -78,7 +88,7 @@ Das ist nicht nur eine theoretische Randbedingung: Im NVIDIA-Fork steht im Komme
 
 Ein Raw-SRV mit `FirstElement = 1` entspricht einem Byteoffset von 4. Das ist nach dem dokumentierten D3D12-Raw-View-Vertrag nicht 16-Byte-ausgerichtet. Die Parent-Teständerung, die genau diesen Fall akzeptiert, ist deshalb **kein ausreichender Beleg für gültiges D3D12-Verhalten**. Dass die frühere Implementierung 4 Byte ausdrücklich an den aktiven Unified-Memory-Pfad band, ist ein Hinweis auf eine beabsichtigte Sonderbehandlung – aber noch keine Erklärung, wie diese mit der D3D12-API-Anforderung vereinbar sein soll.
 
-**Aktueller Zwischenstand:** Die drei fehlschlagenden NVIDIA-Tests decken mit hoher Wahrscheinlichkeit eine echte Implementierungslücke auf: Die 16-Byte-Tests passen zum dokumentierten D3D12-Vertrag und zum Kommentar im Code, während die Implementierung 4 Byte akzeptiert und solche Raw-Descriptors tatsächlich an D3D12 weitergibt. Der Parent hat die Tests später auf 4 Byte gelockert, ohne die Alignment-Implementierung zu ändern; diese Lockerung scheint dem dokumentierten D3D12-Raw-View-Vertrag zu widersprechen. Die 16-Byte-Anforderung bleibt daher vorläufig die technisch besser belegte Erwartung. Noch offen ist, warum die ältere Implementierung 4 Byte bei aktivem Unified Memory verwendete und ob das ein AMD-spezifischer Sonderpfad oder bereits ein Fehler war.
+**Aktueller Zwischenstand:** Die Historie zeigt: Die Tests wurden bewusst an die 4-Byte-Implementierung angepasst, weil diese im Linux-/vkd3d-proton-Stack des Forks auf einer RX 7900 XT verwendet wurde und die strengeren 16-Byte-Tests dort fehlschlugen. Das ist ein konkreter, reproduzierter Grund für die Teständerung – aber kein Nachweis für native Windows-/NVIDIA-Kompatibilität. Gleichzeitig dokumentiert Microsoft 16 Byte für D3D12-Raw-Views, und der aktuelle Code kann 4-Byte-Offsets bis zum Raw-SRV/UAV-Erzeugungspfad durchreichen. Wir haben damit einen echten Zielkonflikt zwischen beobachtetem vkd3d-proton-Verhalten und dokumentiertem D3D12-Vertrag. Ohne Windows-Treiber-Test dürfen wir weder die 4-Byte- noch die 16-Byte-Variante pauschal als universell richtig erklären.
 
 Noch zu prüfen: ob alle betroffenen Pfade tatsächlich D3D12-Raw-SRV/UAV-Deskriptoren erzeugen, wie die Unified-Memory-Sonderbehandlung gedacht war und ob ein anderer Offset-/Copy-Schritt die API-Anforderung erfüllt. Erst danach entscheiden wir über `RAW_ALIGN` und die Tests.
 
@@ -88,9 +98,9 @@ Fehlgeschlagener Test: `slots_held_for_lack_of_room_come_back_when_there_is_room
 
 Der NVIDIA-Fork erwartete, dass Slots bei Frame 101 wieder fällig werden. Der Produktionscode setzt in `hold()` jedoch `due = u64::MAX`; die Freigabe erfolgt über `room()` oder `wake()`, nicht durch bloßen Zeitablauf.
 
-Parent-Commit [`06589c54`](https://github.com/lobomfz/VIctory-xmem/commit/06589c54e3c881397db6e6c310515e803f97a9c4) änderte den Test ausdrücklich auf „Time alone does not release held slots“ und prüft danach, dass `due(101)` weiterhin dieselben nicht gehaltenen Slots liefert wie `due(2)`.
+Derselbe PR #191 beschreibt den Grund explizit: Gehaltene Slots sollen bis zu einem Wake, verfügbarem Room oder einem Rewrite gehalten bleiben. Der Test wurde daher von einer zeitgesteuerten Freigabe bei Frame 101 auf explizites Wake-Verhalten umgestellt. Der PR fügte zusätzlich `held_texture_slots_wake_once_per_frame_and_on_material_demand` hinzu, um Wake-Limits, Same-Frame-Unterdrückung, veraltete/aktuelle Material-Anfragen und das Leeren der Queue zu prüfen.
 
-**Zwischenfazit:** Hier passt die aktualisierte Parent-Test-Erwartung zur dokumentierten Queue-Implementierung. Der alte NVIDIA-Test scheint eine überholte Annahme über das Wake-Verhalten zu enthalten. Dies ist ein anderer Fall als die Raw-Alignment-Frage.
+**Zwischenfazit:** Hier wurde nicht bloß eine Assertion entfernt. Die Teständerung dokumentiert ein explizites Scheduling-Modell, das zur vorhandenen `hold()`-/`wake()`-Implementierung passen soll. Der PR meldet dafür einen erfolgreichen Linux-/Wine-Testlauf; Windows wurde auch hier nicht getestet.
 
 ### C. `views_die_with_their_resource`: Access Violation
 
@@ -134,3 +144,19 @@ Diese sind noch nicht als Upstream-Fehler oder Feature-Regression klassifiziert.
 ## Dokumentationsstatus
 
 Diese Datei ist eine laufende technische Untersuchung. Ein Befund gilt erst als abgeschlossen, wenn Historie, technischer Vertrag und reproduzierbares Verhalten zusammenpassen. Änderungen am Produktionscode werden separat und nur nach nachvollziehbarer Begründung vorgenommen.
+
+
+## Historischer Grund für die Descriptor-Testanpassung (PR #191)
+
+Der gemergte [PR #191](https://github.com/lobomfz/VIctory-xmem/pull/191) ist die maßgebliche Quelle für die Motivation. Er sagt:
+
+- Fünf Descriptor-Tests schlugen auf Basis `d044248` unter dem Linux-Stack des Forks fehl.
+- Es wurden drei Ursachen in den Tests angepasst, ausdrücklich **ohne Produktionscode zu ändern**.
+- Die 4-Byte-Raw-Ausrichtung wurde als bestehendes Verhalten des Forks vorausgesetzt.
+- Gehaltene Texture-Slots sollten auf Wake, Room oder Rewrite reagieren, nicht allein auf einen späteren Frame.
+- Unter vkd3d-proton können nicht-shader-visible Staging-Handles Metadaten-Bits tragen. Deshalb sollte der Test die kopierte Descriptor-Darstellung nicht mehr als rohe Bytes eines Staging-Handles interpretieren, sondern mit einem identischen SRV am shader-visible Ziel vergleichen.
+- Gemessen wurde auf RX 7900 XT / Wine 11.22 / Fork-vkd3d-proton: Descriptor-Host-Tests von 26/5 (pass/fail) auf 32/0.
+- Windows und andere Treiber wurden laut PR nicht getestet.
+
+**Antwort auf die Frage „Warum haben sie die Tests gelockert?“:** Weil die strengen Tests auf ihrem Linux-/vkd3d-proton-Testsystem fünf Fehler meldeten und sie die Tests an das bereits vorhandene Fork-Verhalten bzw. an die Eigenheiten dieses Stacks anpassen wollten. Die Änderung war test-only. Für Raw-Alignment ist damit noch nicht geklärt, ob 4 Byte auch auf nativem Windows-D3D12 mit NVIDIA-Treibern zulässig sind. Der PR liefert dafür ausdrücklich keinen Nachweis.
+
